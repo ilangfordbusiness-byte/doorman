@@ -386,6 +386,7 @@ export default function EditEvent() {
               <div>
                 <p className="text-sm font-medium">Live passes</p>
                 <p className="text-xs text-muted-foreground">Guest QR codes refresh every few seconds, so a screenshot can't be shared. Guests need signal to load their pass.</p>
+                <p className="text-xs text-muted-foreground/80 mt-1">Can take up to 5 minutes for these changes to take effect.</p>
               </div>
             </div>
             <Switch checked={form.live_qr} onCheckedChange={(v) => updateForm("live_qr", v)} />
