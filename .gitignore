@@ -45,4 +45,4 @@ ios/build
 *.xcuserstate
 
 # load-test state and results (contain session tokens)
-scripts/loadtest/out/
+loadtest/capacity/out/

@@ -1,4 +1,4 @@
-// Shared k6 helpers for the load tests. See scripts/loadtest/README.md.
+// Shared k6 helpers for the load tests. See loadtest/capacity/README.md.
 import http from "k6/http";
 import { SharedArray } from "k6/data";
 

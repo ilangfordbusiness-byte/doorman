@@ -5,7 +5,7 @@
 //   MODE=db    replays the database work of that function through the REST API
 //              with the service-role key: no edge runtime, no Stripe
 //
-// See scripts/loadtest/README.md for the env vars and for what each mode measures.
+// See loadtest/capacity/README.md for the env vars and for what each mode measures.
 import http from "k6/http";
 import { sleep } from "k6";
 import exec from "k6/execution";

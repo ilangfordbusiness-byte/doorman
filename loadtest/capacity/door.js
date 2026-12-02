@@ -6,7 +6,7 @@
 //   scanners  SCANNERS door staff scan a different guest every SCAN_MIN_S to
 //             SCAN_MAX_S: validateQR to look, then validateQR with check_in.
 //
-// See scripts/loadtest/README.md for the env vars.
+// See loadtest/capacity/README.md for the env vars.
 import crypto from "k6/crypto";
 import http from "k6/http";
 import encoding from "k6/encoding";

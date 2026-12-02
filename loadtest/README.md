@@ -9,6 +9,16 @@ all on the path.
 Tools: Node 22 (repo `node_modules` for supabase-js) and [k6](https://k6.io)
 (`brew install k6`).
 
+## Two sets of scripts
+
+- **This folder**: an event-night rehearsal at a few hundred guests. It covers
+  pass opens, door scans, a sales burst with simulated webhooks, and chat.
+- **[`capacity/`](capacity/README.md)**: one large live-QR event (1,250 tickets
+  by default). It measures the ticket on-sale and the door at a given compute
+  size. Use it to find the request rate where the project slows down.
+
+The two sets do not share fixtures or state files.
+
 ## Point at a stack
 
 ```bash

@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// Load-test fixtures for one big live-QR event. See scripts/loadtest/README.md.
+// Load-test fixtures for one big live-QR event. See loadtest/capacity/README.md.
 //
-//   node scripts/loadtest/seed.mjs seed       create users, event, tier, staff, entries
-//   node scripts/loadtest/seed.mjs tokens     write fresh access tokens to the state file
-//   node scripts/loadtest/seed.mjs reset      free all seats, undo all check-ins, delete chat
-//   node scripts/loadtest/seed.mjs verify     check the database after a run (exit 1 on a violation)
-//   node scripts/loadtest/seed.mjs teardown   delete what `seed` created, and nothing else
+//   node loadtest/capacity/seed.mjs seed       create users, event, tier, staff, entries
+//   node loadtest/capacity/seed.mjs tokens     write fresh access tokens to the state file
+//   node loadtest/capacity/seed.mjs reset      free all seats, undo all check-ins, delete chat
+//   node loadtest/capacity/seed.mjs verify     check the database after a run (exit 1 on a violation)
+//   node loadtest/capacity/seed.mjs teardown   delete what `seed` created, and nothing else
 //
 // Env: SUPABASE_URL, SERVICE_ROLE_KEY, and for `tokens` either JWT_SECRET
 // (tokens are signed locally) or ANON_KEY (each user signs in with a password).
 // No key is ever written to a committed file: the state file lives in
-// scripts/loadtest/out/, which is gitignored.
+// loadtest/capacity/out/, which is gitignored.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";

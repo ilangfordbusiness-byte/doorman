@@ -26,14 +26,14 @@ k6 scripts for one big live-QR event: 1,250 tickets, an on-sale rush, and a door
 - `JWT_SECRET`: optional, for `seed.mjs tokens`. the legacy jwt secret of the target.
 - `CONFIRM_TARGET`: the project ref. `seed.mjs` needs it for a hosted target.
 - `HOST_STRIPE_ACCOUNT_ID`: optional, for `seed.mjs seed`. see "stripe" below.
-- `STATE_FILE`: optional. the default is `scripts/loadtest/out/state.json`.
+- `STATE_FILE`: optional. the default is `loadtest/capacity/out/state.json`.
 
 ## seed
 
 ```bash
 export SUPABASE_URL=... ANON_KEY=... SERVICE_ROLE_KEY=... CONFIRM_TARGET=<ref>
-node scripts/loadtest/seed.mjs seed       # USERS=1300 TICKETS=1250 GUESTS=1250 are the defaults
-node scripts/loadtest/seed.mjs tokens     # run again when the tokens expire
+node loadtest/capacity/seed.mjs seed       # USERS=1300 TICKETS=1250 GUESTS=1250 are the defaults
+node loadtest/capacity/seed.mjs tokens     # run again when the tokens expire
 ```
 
 - users are `loadtest+N@loadtest.invalid`. `loadtest+0` is the host.
@@ -46,14 +46,14 @@ node scripts/loadtest/seed.mjs tokens     # run again when the tokens expire
 between runs:
 
 ```bash
-node scripts/loadtest/seed.mjs verify     # seats, orders and check-ins are consistent. exit code 1 if not.
-node scripts/loadtest/seed.mjs reset      # frees all seats, deletes the orders, undoes all check-ins
+node loadtest/capacity/seed.mjs verify     # seats, orders and check-ins are consistent. exit code 1 if not.
+node loadtest/capacity/seed.mjs reset      # frees all seats, deletes the orders, undoes all check-ins
 ```
 
 when you are done:
 
 ```bash
-node scripts/loadtest/seed.mjs teardown   # deletes the event and the loadtest users from the state file
+node loadtest/capacity/seed.mjs teardown   # deletes the event and the loadtest users from the state file
 ```
 
 - `teardown` deletes only the event and the users that `seed` wrote to the state file.
@@ -68,12 +68,12 @@ node scripts/loadtest/seed.mjs teardown   # deletes the event and the loadtest u
 # database only
 k6 run -e SUPABASE_URL=$SUPABASE_URL -e ANON_KEY=$ANON_KEY -e SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY \
   -e MODE=db -e BUYERS=1250 -e WINDOW_S=60 \
-  --summary-export scripts/loadtest/out/onsale-db-60s.json scripts/loadtest/onsale.js
+  --summary-export loadtest/capacity/out/onsale-db-60s.json loadtest/capacity/onsale.js
 
 # full edge function, with stripe
 k6 run -e SUPABASE_URL=$SUPABASE_URL -e ANON_KEY=$ANON_KEY \
   -e MODE=full -e BUYERS=1250 -e WINDOW_S=60 \
-  --summary-export scripts/loadtest/out/onsale-full-60s.json scripts/loadtest/onsale.js
+  --summary-export loadtest/capacity/out/onsale-full-60s.json loadtest/capacity/onsale.js
 ```
 
 - `MODE=db` gives the database ceiling. it sends the same reads and writes as `createTicketCheckout`, in the same order, through the rest api: caller profile, tier, event, payout account, `reserve_tier_seats`, order insert, order update. the edge runtime and stripe are not on the path.
@@ -100,7 +100,7 @@ pass or fail (change with the env var in brackets):
 ```bash
 k6 run -e SUPABASE_URL=$SUPABASE_URL -e ANON_KEY=$ANON_KEY \
   -e GUESTS=1250 -e SCANNERS=20 -e POLL_INTERVAL_S=30 -e DURATION_S=600 \
-  --summary-export scripts/loadtest/out/door-poll30-s20.json scripts/loadtest/door.js
+  --summary-export loadtest/capacity/out/door-poll30-s20.json loadtest/capacity/door.js
 ```
 
 - each guest opens the pass at a time in the first `RAMP_S` seconds (default 230).
@@ -140,7 +140,7 @@ pass or fail:
 - the host profile needs `stripe_onboarding_status = 'active'` and a `stripe_account_id`.
 - the account must be a connected account of the stripe test account whose key is `STRIPE_TEST_SECRET_KEY` on the target.
 - the account must have `charges_enabled` and an active `transfers` capability. if not, stripe refuses each session.
-- give the id to the seed: `HOST_STRIPE_ACCOUNT_ID=acct_... node scripts/loadtest/seed.mjs seed`.
+- give the id to the seed: `HOST_STRIPE_ACCOUNT_ID=acct_... node loadtest/capacity/seed.mjs seed`.
 - without it, the seed leaves the host as not payout-ready. then only `MODE=db` runs.
 - each `MODE=full` purchase leaves one open checkout session in the stripe test account. it expires after 31 minutes.
 
@@ -150,14 +150,14 @@ pass or fail:
 supabase functions serve --env-file <file with only AUTOMATION_SECRET and APP_ORIGIN>
 eval "$(supabase status -o env | grep -E '^(API_URL|ANON_KEY|SERVICE_ROLE_KEY|JWT_SECRET)=' | sed 's/^/export /')"
 export SUPABASE_URL=$API_URL
-USERS=70 TICKETS=50 GUESTS=60 node scripts/loadtest/seed.mjs seed
-node scripts/loadtest/seed.mjs tokens
+USERS=70 TICKETS=50 GUESTS=60 node loadtest/capacity/seed.mjs seed
+node loadtest/capacity/seed.mjs tokens
 k6 run -e SUPABASE_URL=$SUPABASE_URL -e ANON_KEY=$ANON_KEY -e SERVICE_ROLE_KEY=$SERVICE_ROLE_KEY \
-  -e MODE=db -e BUYERS=60 -e WINDOW_S=10 scripts/loadtest/onsale.js
+  -e MODE=db -e BUYERS=60 -e WINDOW_S=10 loadtest/capacity/onsale.js
 k6 run -e SUPABASE_URL=$SUPABASE_URL -e ANON_KEY=$ANON_KEY \
-  -e SCANNERS=5 -e DURATION_S=75 -e POLL_INTERVAL_S=10 -e BATCH_INTERVAL_S=25 -e RAMP_S=15 scripts/loadtest/door.js
-node scripts/loadtest/seed.mjs verify
-node scripts/loadtest/seed.mjs teardown
+  -e SCANNERS=5 -e DURATION_S=75 -e POLL_INTERVAL_S=10 -e BATCH_INTERVAL_S=25 -e RAMP_S=15 loadtest/capacity/door.js
+node loadtest/capacity/seed.mjs verify
+node loadtest/capacity/seed.mjs teardown
 ```
 
 - do not load `supabase/functions/.env.local` into the functions server. it can contain a real mail key.
