@@ -62,10 +62,16 @@ export default function GuestPass() {
   }, [id]);
 
   // If the host turns live passes on/off while the pass is open, switch the
-  // displayed code without the guest having to reopen it. Polls the event flag
-  // every 30s and only regenerates when the mode actually changes.
+  // displayed code without the guest having to reopen it. Hosts set this
+  // before the event, so the check is slow on purpose: every 5 minutes while
+  // the pass is on screen, and when the guest comes back to it (at most once
+  // per 30s). With a full queue holding passes open, a faster poll is most of
+  // the door's database load. Only regenerates when the mode actually changes.
   useEffect(() => {
-    const poll = setInterval(async () => {
+    let lastCheck = Date.now();
+    const check = async () => {
+      if (document.hidden) return;
+      lastCheck = Date.now();
       try {
         const events = await api.entities.Event.filter({ id });
         const next = events[0];
@@ -82,8 +88,16 @@ export default function GuestPass() {
       } catch {
         // offline / transient — try again next tick
       }
-    }, 30_000);
-    return () => clearInterval(poll);
+    };
+    const onVisible = () => {
+      if (!document.hidden && Date.now() - lastCheck > 30_000) check();
+    };
+    const poll = setInterval(check, 5 * 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(poll);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [id]);
 
   async function loadPass() {
