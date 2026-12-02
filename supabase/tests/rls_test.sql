@@ -1368,5 +1368,84 @@ begin
   end;
   perform pg_temp.ok('record_promoter_sale ignores negative commission and stays service-role only');
 
+  -- guestlist_entries_view: the staff check runs one time for each query
+  -- (my_staff_event_ids), and must agree with is_event_staff for every event.
+  declare
+    v_host_ev uuid; v_co_ev uuid; v_staff_ev uuid; v_biz_ev uuid; v_gv_biz uuid;
+    v_ids uuid[]; v_bad int; v_rows int; v_notes int;
+    carol uuid := '33333333-3333-3333-3333-333333333333';
+    v_p record;
+  begin
+    execute 'reset role';
+    insert into public.events (host_id, title, date, start_time, status)
+      values (dave, 'GV Host', '2026-12-01', '20:00', 'published') returning id into v_host_ev;
+    insert into public.events (host_id, title, date, start_time, status)
+      values (dave, 'GV Co-host', '2026-12-02', '20:00', 'published') returning id into v_co_ev;
+    insert into public.event_co_hosts (event_id, email, user_id, status)
+      values (v_co_ev, 'bob@test.dev', bob, 'accepted');
+    insert into public.events (host_id, title, date, start_time, status)
+      values (dave, 'GV Staff', '2026-12-03', '20:00', 'published') returning id into v_staff_ev;
+    insert into public.event_staff (event_id, user_id, name, role, created_by)
+      values (v_staff_ev, carol, 'Carol', 'doorman', dave);
+    insert into public.business_accounts (owner_id, business_email, business_name)
+      values (dave, 'gv@test.dev', 'GV Ltd') returning id into v_gv_biz;
+    insert into public.business_members (business_id, email, user_id, status)
+      values (v_gv_biz, 'carol@test.dev', carol, 'accepted');
+    insert into public.events (host_id, business_id, title, date, start_time, status)
+      values (dave, v_gv_biz, 'GV Business', '2026-12-04', '20:00', 'published') returning id into v_biz_ev;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, source, notes)
+      values (v_host_ev, carol, 'carol@test.dev', 'Carol', 'approved', 'manual', 'note one'),
+             (v_host_ev, null, 'someone@test.dev', 'Someone', 'approved', 'manual', 'note two');
+    select array_agg(id) into v_ids from public.events;
+
+    for v_p in select * from (values (alice, 'alice@test.dev'), (bob, 'bob@test.dev'),
+                                     (carol, 'carol@test.dev'), (dave, 'dave@test.dev')) as t(uid, mail) loop
+      perform pg_temp.impersonate(v_p.uid, v_p.mail);
+      select count(*) into v_bad from unnest(v_ids) as e(id)
+        where public.is_event_staff(e.id)
+              is distinct from (e.id in (select public.my_staff_event_ids()));
+      if v_bad <> 0 then
+        raise exception 'FAIL: my_staff_event_ids differs from is_event_staff on % events for %', v_bad, v_p.mail;
+      end if;
+    end loop;
+
+    -- each way to be staff is in the set
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if v_host_ev not in (select public.my_staff_event_ids()) then raise exception 'FAIL: host not in staff set'; end if;
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if v_co_ev not in (select public.my_staff_event_ids()) then raise exception 'FAIL: co-host not in staff set'; end if;
+    if v_host_ev in (select public.my_staff_event_ids()) and not public.is_admin() then
+      raise exception 'FAIL: bob in staff set of an event that is not his';
+    end if;
+    perform pg_temp.impersonate(carol, 'carol@test.dev');
+    if v_staff_ev not in (select public.my_staff_event_ids()) then raise exception 'FAIL: door staff not in staff set'; end if;
+    if v_biz_ev not in (select public.my_staff_event_ids()) then raise exception 'FAIL: business member not in staff set'; end if;
+
+    -- a guest sees only their own row, without notes
+    if not public.is_admin() then
+      select count(*), count(notes) into v_rows, v_notes
+        from public.guestlist_entries_view where event_id = v_host_ev;
+      if v_rows <> 1 or v_notes <> 0 then
+        raise exception 'FAIL: guest saw % rows and % notes in the view', v_rows, v_notes;
+      end if;
+    end if;
+    -- the host sees every row, with notes
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    select count(*), count(notes) into v_rows, v_notes
+      from public.guestlist_entries_view where event_id = v_host_ev;
+    if v_rows <> 2 or v_notes <> 2 then
+      raise exception 'FAIL: host saw % rows and % notes in the view', v_rows, v_notes;
+    end if;
+    -- anon cannot call the function
+    perform pg_temp.go_anon();
+    begin
+      perform public.my_staff_event_ids();
+      raise exception 'FAIL: anon called my_staff_event_ids';
+    exception when insufficient_privilege then null;
+    end;
+    execute 'reset role';
+  end;
+  perform pg_temp.ok('guestlist view staff set matches is_event_staff; guests see only their own row');
+
   execute 'reset role';
 end $test$;
