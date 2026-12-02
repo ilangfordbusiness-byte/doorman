@@ -43,3 +43,6 @@ ios/App/App/config.xml
 ios/DerivedData
 ios/build
 *.xcuserstate
+
+# load-test state and results (contain session tokens)
+loadtest/capacity/out/
