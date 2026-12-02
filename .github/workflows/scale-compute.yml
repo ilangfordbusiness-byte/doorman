@@ -1,0 +1,102 @@
+# Changes the compute size of the production Supabase project.
+#
+# Run it by hand (Actions > Scale compute > Run workflow), or add a `schedule`
+# entry below for a planned event. A change of size restarts the project:
+# expect about one minute of downtime. Do it at least one hour before the
+# busy period, and go back to the usual size after it.
+#
+# GitHub can start a scheduled run 5 to 30 minutes late. Do not schedule a
+# run close to the time you need the new size.
+#
+# Needs the SUPABASE_ACCESS_TOKEN repository secret. A fine-grained token
+# must have the infra_add_ons_read and infra_add_ons_write permissions.
+name: Scale compute
+
+on:
+  workflow_dispatch:
+    inputs:
+      size:
+        description: Compute size
+        required: true
+        type: choice
+        options: [micro, small, medium, large]
+  # Planned changes. Times are UTC. One entry for each change, and the matching
+  # size in the "Pick the size" step.
+  # schedule:
+  #   - cron: "0 17 5 12 *"
+
+concurrency:
+  group: supabase-scale-production
+  cancel-in-progress: false
+
+jobs:
+  scale:
+    name: set compute size
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SUPABASE_PROJECT_REF: egxopdlzcxapfpjwfyki
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      API: https://api.supabase.com/v1/projects/egxopdlzcxapfpjwfyki
+    steps:
+      - name: Pick the size
+        id: pick
+        env:
+          INPUT_SIZE: ${{ inputs.size }}
+          CRON: ${{ github.event.schedule }}
+        run: |
+          size="$INPUT_SIZE"
+          # Scheduled runs: map each cron entry to its size here.
+          # case "$CRON" in
+          #   "0 17 5 12 *") size=large ;;
+          # esac
+          case "$size" in
+            micro|small|medium|large) ;;
+            *) echo "::error::No size for this run (input '$INPUT_SIZE', cron '$CRON')."; exit 1 ;;
+          esac
+          echo "variant=ci_$size" >> "$GITHUB_OUTPUT"
+
+      - name: Check the secret
+        run: |
+          if [ -z "$SUPABASE_ACCESS_TOKEN" ]; then
+            echo "::error::Set the SUPABASE_ACCESS_TOKEN repository secret."
+            exit 1
+          fi
+
+      - name: Read the current size
+        id: current
+        run: |
+          body=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$API/billing/addons")
+          now=$(echo "$body" | jq -r '[.selected_addons[] | select(.type == "compute_instance") | .variant.id][0] // "ci_micro"')
+          echo "Current size: $now"
+          echo "variant=$now" >> "$GITHUB_OUTPUT"
+
+      - name: Change the size
+        if: steps.current.outputs.variant != steps.pick.outputs.variant
+        env:
+          VARIANT: ${{ steps.pick.outputs.variant }}
+        run: |
+          curl -fsS -X PATCH "$API/billing/addons" \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" \
+            -H "Content-Type: application/json" \
+            -d "{\"addon_type\":\"compute_instance\",\"addon_variant\":\"$VARIANT\"}"
+          echo "Requested $VARIANT. The project restarts now."
+
+      - name: Wait until the project is healthy at the new size
+        env:
+          VARIANT: ${{ steps.pick.outputs.variant }}
+        run: |
+          sleep 30
+          for i in $(seq 1 60); do
+            now=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$API/billing/addons" \
+              | jq -r '[.selected_addons[] | select(.type == "compute_instance") | .variant.id][0] // "ci_micro"' || echo "?")
+            status=$(curl -fsS -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "$API" | jq -r '.status' || echo "?")
+            echo "size=$now status=$status"
+            if [ "$now" = "$VARIANT" ] && [ "$status" = "ACTIVE_HEALTHY" ]; then
+              echo "Done: $VARIANT, healthy."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The project is not healthy at $VARIANT after 10 minutes. Check the Supabase dashboard."
+          exit 1
