@@ -1,11 +1,13 @@
 // Daily reminder emails for events happening today, tomorrow, or in 7 days.
 // Triggered by pg_cron; guarded by AUTOMATION_SECRET. verify_jwt=false.
-import { hasAutomationSecret, json, serviceClient } from '../_shared/db.ts';
+import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import {
   appOrigin, brandedEmail, detailRows, emailCard, formatEventDateLong, formatTimeRange, sendBulkEmails,
 } from '../_shared/email.ts';
 import { daysUntil, eventZone, localDate } from '../_shared/eventTime.ts';
 import { notifyGuestsPush } from '../_shared/push.ts';
+
+type Guest = { guest_email: string | null; guest_name: string | null; guest_user_id: string | null };
 
 const LABELS: Record<number, string> = { 0: 'today', 1: 'tomorrow', 7: 'in 7 days' };
 
@@ -33,11 +35,12 @@ Deno.serve(async (req) => {
     for (const { event, offset } of events) {
       const label = LABELS[offset];
 
-      const { data: guests } = await svc.from('guestlist_entries')
+      const guests = await selectAll<Guest>((from, to) => svc.from('guestlist_entries')
         .select('guest_email, guest_name, guest_user_id')
         .eq('event_id', event.id)
-        .in('status', ['approved', 'invited', 'checked_in']);
-      if (!guests?.length) continue;
+        .in('status', ['approved', 'invited', 'checked_in'])
+        .order('id').range(from, to));
+      if (!guests.length) continue;
 
       const eventUrl = `${appOrigin()}/event/${event.id}`;
       const passUrl = `${appOrigin()}/pass/${event.id}`;

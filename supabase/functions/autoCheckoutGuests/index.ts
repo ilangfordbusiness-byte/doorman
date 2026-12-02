@@ -1,7 +1,7 @@
 // Auto-checks-out guests after an event ends, leaving the last 5 inside.
 // Triggered by pg_cron; guarded by AUTOMATION_SECRET. verify_jwt=false.
 // (The original version was admin-invoked; the logic is identical.)
-import { hasAutomationSecret, json, serviceClient } from '../_shared/db.ts';
+import { chunk, hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import { eventZone, localDate, wallClockNow, zonedToUtc } from '../_shared/eventTime.ts';
 
 Deno.serve(async (req) => {
@@ -40,21 +40,25 @@ Deno.serve(async (req) => {
 
     let checkedOut = 0;
     for (const event of activeEvents) {
-      const { data: inside } = await svc.from('guestlist_entries')
+      const inside = await selectAll<{ id: string }>((from, to) => svc.from('guestlist_entries')
         .select('id')
         .eq('event_id', event.id)
         .eq('status', 'checked_in')
         .is('checked_out_at', null)
-        .order('checked_in_at', { ascending: true });
-      if (!inside || inside.length <= 5) continue; // let the last few stay
+        .order('checked_in_at', { ascending: true }).order('id')
+        .range(from, to));
+      if (inside.length <= 5) continue; // let the last few stay
 
       // The end time as a real instant in the event's zone (was stamped as UTC).
       const checkoutTime = zonedToUtc(event.date, String(event.end_time), eventZone(event)).toISOString();
       const toCheckOut = inside.slice(0, inside.length - 5).map((g) => g.id);
-      const { error } = await svc.from('guestlist_entries')
-        .update({ checked_out_at: checkoutTime })
-        .in('id', toCheckOut);
-      if (!error) checkedOut += toCheckOut.length;
+      for (const ids of chunk(toCheckOut, 200)) {
+        const { error } = await svc.from('guestlist_entries')
+          .update({ checked_out_at: checkoutTime })
+          .in('id', ids);
+        if (error) console.log('autoCheckoutGuests: update failed', error.message);
+        else checkedOut += ids.length;
+      }
     }
 
     return json({

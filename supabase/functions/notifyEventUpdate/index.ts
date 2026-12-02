@@ -1,12 +1,14 @@
 // Emails all live guests when meaningful event fields change. Triggered by a
 // database webhook (pg_net) on events UPDATE; guarded by AUTOMATION_SECRET.
 // verify_jwt=false — the secret header is the authentication.
-import { hasAutomationSecret, json, serviceClient } from '../_shared/db.ts';
+import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import {
   appOrigin, brandedEmail, detailRows, emailCard, formatEventDateLong, sendBulkEmails,
 } from '../_shared/email.ts';
 import { timeZoneSuffix } from '../_shared/eventTime.ts';
 import { notifyGuestsPush } from '../_shared/push.ts';
+
+type Guest = { guest_email: string | null; guest_name: string | null; guest_user_id: string | null };
 
 const RELEVANT_FIELDS = [
   'title', 'date', 'start_time', 'end_time', 'venue_name', 'address',
@@ -31,11 +33,12 @@ Deno.serve(async (req) => {
     const { data: event } = await svc.from('events').select('*').eq('id', record.id).single();
     if (!event) return json({ ok: true, skipped: 'event not found' });
 
-    const { data: guests } = await svc.from('guestlist_entries')
+    const guests = await selectAll<Guest>((from, to) => svc.from('guestlist_entries')
       .select('guest_email, guest_name, guest_user_id')
       .eq('event_id', event.id)
-      .in('status', ['approved', 'invited', 'checked_in']);
-    if (!guests?.length) return json({ ok: true, skipped: 'no guests' });
+      .in('status', ['approved', 'invited', 'checked_in'])
+      .order('id').range(from, to));
+    if (!guests.length) return json({ ok: true, skipped: 'no guests' });
 
     const fmt = (t: unknown) =>
       typeof t === 'string' ? t.slice(0, 5) + timeZoneSuffix(event) : String(t ?? '');
