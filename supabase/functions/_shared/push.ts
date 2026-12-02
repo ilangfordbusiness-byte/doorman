@@ -15,6 +15,8 @@
 // makes Apple report every token as bad), APNS_BUNDLE_ID (default
 // com.thedoorman.app), APNS_BASE (override for a local stub).
 
+import { chunk } from './db.ts';
+
 // deno-lint-ignore no-explicit-any
 type Svc = any;
 
@@ -191,12 +193,17 @@ export async function sendPushToUsers(svc: Svc, userIds: string[], msg: PushMess
     return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'unconfigured' };
   }
 
-  const { data: devices, error } = await svc.from('push_devices').select('token, user_id').in('user_id', users);
-  if (error) {
-    console.log('push: device lookup failed', error.message);
-    return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'lookup failed' };
+  // The ids go in the URL, so look devices up 200 users at a time.
+  const devices: { token: string }[] = [];
+  for (const ids of chunk(users, 200)) {
+    const { data, error } = await svc.from('push_devices').select('token, user_id').in('user_id', ids);
+    if (error) {
+      console.log('push: device lookup failed', error.message);
+      return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'lookup failed' };
+    }
+    devices.push(...(data ?? []));
   }
-  const tokens: string[] = [...new Set<string>((devices ?? []).map((d: { token: string }) => String(d.token)))];
+  const tokens: string[] = [...new Set<string>(devices.map((d) => String(d.token)))];
   if (!tokens.length) return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'no devices' };
 
   const results = await pmap(tokens, CONCURRENCY, (token) => sendToDevice(token, msg));
@@ -222,9 +229,11 @@ export async function sendPushToUsers(svc: Svc, userIds: string[], msg: PushMess
   }
   let removed = 0;
   if (dead.length) {
-    const { error: delErr } = await svc.from('push_devices').delete().in('token', dead);
-    if (delErr) console.log('push: dead-token cleanup failed', delErr.message);
-    else removed = dead.length;
+    for (const batch of chunk(dead, 100)) {
+      const { error: delErr } = await svc.from('push_devices').delete().in('token', batch);
+      if (delErr) console.log('push: dead-token cleanup failed', delErr.message);
+      else removed += batch.length;
+    }
   }
   return { devices: tokens.length, sent, failed, removed };
 }

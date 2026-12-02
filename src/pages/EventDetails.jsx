@@ -49,7 +49,8 @@ async function loadEvent(id, authed, inviteCode) {
   const [me, events, entries, staffList, tierList] = await Promise.all([
     queryClientInstance.ensureQueryData({ queryKey: ["currentUser"], queryFn: () => api.auth.me() }),
     api.entities.Event.filter({ id }),
-    api.entities.GuestlistEntry.filter({ event_id: id }),
+    // filterAll: a manager loads the whole guestlist, which can pass 1000 rows.
+    api.entities.GuestlistEntry.filterAll({ event_id: id }),
     api.entities.EventStaff.filter({ event_id: id }),
     api.entities.TicketTier.filter({ event_id: id }).catch(() => []),
   ]);

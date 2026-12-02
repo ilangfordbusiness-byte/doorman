@@ -1,10 +1,12 @@
 // Emails all live guests when the HOST posts in the event chat. Triggered by a
 // database webhook (pg_net) on event_messages INSERT; guarded by
 // AUTOMATION_SECRET. verify_jwt=false — the secret header is the auth.
-import { hasAutomationSecret, json, serviceClient } from '../_shared/db.ts';
+import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import { sameEmail } from '../_shared/owner.ts';
 import { appOrigin, brandedEmail, emailCard, escapeHtml, sendBulkEmails } from '../_shared/email.ts';
 import { notifyGuestsPush } from '../_shared/push.ts';
+
+type Guest = { guest_email: string | null; guest_name: string | null; guest_user_id: string | null };
 
 Deno.serve(async (req) => {
   try {
@@ -37,11 +39,12 @@ Deno.serve(async (req) => {
     const { data: host } = await svc.from('profiles').select('full_name, email')
       .eq('id', event.host_id).single();
 
-    const { data: guests } = await svc.from('guestlist_entries')
+    const guests = await selectAll<Guest>((from, to) => svc.from('guestlist_entries')
       .select('guest_email, guest_name, guest_user_id')
       .eq('event_id', message.event_id)
-      .in('status', ['approved', 'invited', 'checked_in']);
-    const targets = (guests ?? []).filter((g) =>
+      .in('status', ['approved', 'invited', 'checked_in'])
+      .order('id').range(from, to));
+    const targets = guests.filter((g) =>
       g.guest_user_id !== message.sender_id && !sameEmail(g.guest_email, host?.email)
     );
     if (!targets.length) return json({ ok: true, skipped: 'no guests' });
