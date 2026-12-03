@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import PhoneInput from "@/components/PhoneInput";
 import ProfilePictureEditor from "@/components/ProfilePictureEditor";
 import { normalizePhone } from "@/lib/phone";
-import { ORDER, avatarMandatory, avatarRequired, firstMissing } from "@/lib/profileSetup";
+import { ORDER, avatarPromptDue, firstMissing } from "@/lib/profileSetup";
 
 // The onboarding screens (name, phone, Instagram, photo). Loaded lazily by
 // PhoneSetupGate only for users with a step left, so everyone else never
@@ -15,7 +15,7 @@ import { ORDER, avatarMandatory, avatarRequired, firstMissing } from "@/lib/prof
 
 
 export default function ProfileSetupFlow({ me, children }) {
-  const wantAvatar = avatarRequired(me);
+  const wantAvatar = avatarPromptDue(me);
   const nameParts = (me?.full_name || "").trim().split(/\s+/);
   const [step, setStep] = useState(() => firstMissing(me, wantAvatar));
   // The fields missing at first load, for the "Step x of y" counter.
@@ -33,7 +33,6 @@ export default function ProfileSetupFlow({ me, children }) {
   const [photoFile, setPhotoFile] = useState(null);
   const [saving, setSaving] = useState(false);
   const [includeAvatar, setIncludeAvatar] = useState(wantAvatar);
-  const avatarMust = avatarMandatory(me); // new accounts: no skip
   const fileRef = useRef(null);
   const cameraRef = useRef(null);
 
@@ -178,14 +177,10 @@ export default function ProfileSetupFlow({ me, children }) {
         onClick={() => cameraRef.current?.click()} disabled={saving}>
         <Camera className="w-4 h-4" /> Take a photo
       </Button>
-      {avatarMust ? (
-        <p className="text-center text-xs text-muted-foreground/70 mt-4">A profile picture is required to continue.</p>
-      ) : (
-        <button onClick={dismissAvatar} disabled={saving}
-          className="block mx-auto mt-4 text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
-          Skip for now
-        </button>
-      )}
+      <button onClick={dismissAvatar} disabled={saving}
+        className="block mx-auto mt-4 text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
+        Skip for now
+      </button>
       {photoFile && (
         <ProfilePictureEditor file={photoFile} onSave={saveAvatar} onClose={() => setPhotoFile(null)} />
       )}
