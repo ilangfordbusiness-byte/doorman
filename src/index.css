@@ -153,6 +153,18 @@
   html.native .screen-fill {
     min-height: calc(var(--app-h, 100vh) - env(safe-area-inset-top) - env(safe-area-inset-bottom));
   }
+  /* Door scanner: exactly one screen tall, so nothing scrolls. 100dvh is the
+     visible height in mobile browsers (100vh also counts the area under the
+     address bar); browsers without dvh keep 100vh. */
+  .scanner-screen {
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  /* In the app, #root is already padded by the top inset (see above), so a
+     full-height page must be shorter by that inset or it scrolls. */
+  html.native .scanner-screen {
+    min-height: calc(var(--app-h, 100vh) - env(safe-area-inset-top));
+  }
   html.native .native-no-top-inset {
     padding-top: 0.5rem !important;
   }
