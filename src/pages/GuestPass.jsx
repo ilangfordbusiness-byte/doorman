@@ -12,6 +12,7 @@ import LoadingSpinner from "../components/LoadingSpinner";
 import TransferTicketDialog from "../components/TransferTicketDialog";
 import { useToast } from "@/components/ui/use-toast";
 import { useTilt } from "@/hooks/useTilt";
+import { usePassBrightness } from "@/hooks/usePassBrightness";
 import { addPassToAppleWallet, canAddToAppleWallet, openAppleWalletPassLink, walletUsesPassBytes } from "@/lib/native";
 import AddToAppleWalletButton from "../components/AddToAppleWalletButton";
 import moment from "moment";
@@ -53,6 +54,8 @@ export default function GuestPass() {
     if (walletHinted && qrData) walletRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
   }, [walletHinted, qrData]);
   const tiltRef = useTilt({ max: 14 });
+  // Full brightness while a scannable code is on screen (iOS app only).
+  usePassBrightness(!!qrData && !!entry && ["approved", "invited"].includes(entry.status));
   // Track the active entry + last-seen live_qr mode so the pass can switch
   // itself when the host toggles live passes mid-event (see the poll below).
   const entryRef = useRef(null);
