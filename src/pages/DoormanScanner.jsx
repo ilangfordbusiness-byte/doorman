@@ -228,9 +228,9 @@ export default function DoormanScanner() {
   const cameraLabel = SHOW_DEBUG && debugMsg ? debugMsg : CAMERA_LABEL[cameraStatus];
 
   return (
-    // 100dvh is the visible height in mobile browsers (100vh also counts the
-    // area under the address bar). Browsers without dvh keep min-h-screen.
-    <div className="min-h-screen bg-black text-white flex flex-col" style={{ minHeight: "100dvh" }}>
+    // .scanner-screen (index.css) is exactly one screen tall, so the camera
+    // and the hint fit with no scroll, in browsers and in the app.
+    <div className="scanner-screen bg-black text-white flex flex-col">
       {/* Header */}
       <div className="flex items-center gap-3 px-4 pt-4 pb-2 z-10">
         <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/10" onClick={() => {
