@@ -286,9 +286,11 @@ export default function DoormanScanner() {
               </div>
             )}
 
-            {/* Scanning overlay */}
+            {/* Scanning overlay. The frame is about 45% of the width on purpose:
+                a pass that fills it is about 15 cm away, where every iPhone
+                camera can focus. A larger frame makes staff move too close. */}
             <div className="absolute inset-0 flex items-center justify-center">
-              <div className="w-56 h-56 border-2 border-white/30 rounded-3xl relative">
+              <div className="w-40 h-40 border-2 border-white/30 rounded-3xl relative">
                 <div className="absolute top-0 left-0 w-8 h-8 border-t-2 border-l-2 border-primary rounded-tl-xl" />
                 <div className="absolute top-0 right-0 w-8 h-8 border-t-2 border-r-2 border-primary rounded-tr-xl" />
                 <div className="absolute bottom-0 left-0 w-8 h-8 border-b-2 border-l-2 border-primary rounded-bl-xl" />
