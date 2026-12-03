@@ -139,6 +139,12 @@
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
   }
+  /* Mobile website: the "get the app" bar (GetAppBanner) sits above these
+     pages and already pads for the top inset, so they start below it. */
+  html.has-get-app-banner .screen-scroll {
+    top: var(--get-app-banner-h, 0px);
+    padding-top: 0;
+  }
   .screen-fill {
     min-height: 100%;
   }

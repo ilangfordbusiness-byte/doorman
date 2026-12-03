@@ -13,6 +13,7 @@ import UserNotRegisteredError from '@/components/UserNotRegisteredError';
 import UpdateRequiredGate from '@/components/UpdateRequiredGate';
 import Layout from './components/Layout';
 import ImpersonationBanner from './components/ImpersonationBanner';
+import GetAppBanner from './components/GetAppBanner';
 import { stashRefFromUrl } from '@/lib/promoterRef';
 
 // Capture a promoter ?ref= before the auth gate decides what to render, so
@@ -190,6 +191,8 @@ function App() {
     <AuthProvider>
       <QueryClientProvider client={queryClientInstance}>
         <Router>
+          {/* Mobile website on iOS only; renders nothing everywhere else. */}
+          <GetAppBanner />
           <AuthenticatedApp />
         </Router>
         <Toaster />

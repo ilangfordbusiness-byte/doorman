@@ -8,8 +8,7 @@ import {
   onAppStateChange,
   openInAppBrowser,
 } from "@/lib/native";
-
-const APP_STORE_URL = "https://apps.apple.com/app/id6821447175";
+import { APP_STORE_URL } from "@/lib/appStore";
 
 // iOS only. Blocks the app when the installed version is below the minimum in
 // public.app_config. Any failure leaves the app usable: being offline or a
