@@ -2,9 +2,8 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "@/api/data";
 import jsQR from "jsqr";
-import { ArrowLeft, Search, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList } from "lucide-react";
+import { ArrowLeft, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import TicketSalesQR from "@/components/TicketSalesQR";
 import { hapticSuccess, hapticError } from "@/lib/native";
 import { visibleCrop } from "@/lib/liveQr";
@@ -31,7 +30,6 @@ export default function DoormanScanner() {
   const [mode, setMode] = useState("scan");
   const [result, setResult] = useState(null);
   const [processing, setProcessing] = useState(false);
-  const [manualCode, setManualCode] = useState("");
   const [cameraStatus, setCameraStatus] = useState("starting"); // starting, active, error
   const [debugMsg, setDebugMsg] = useState("");
   const [event, setEvent] = useState(null);
@@ -200,11 +198,6 @@ export default function DoormanScanner() {
     processingRef.current = false;
   }
 
-  async function handleManualSubmit() {
-    if (!manualCode.trim()) return;
-    handleScannedData(manualCode.trim());
-  }
-
   async function handleCheckInAction() {
     if (!lastQrData.current || processing) return;
     setProcessing(true);
@@ -225,7 +218,6 @@ export default function DoormanScanner() {
   function resetScanner() {
     setResult(null);
     setMode("scan");
-    setManualCode("");
     lastQrData.current = "";
     processingRef.current = false;
     setCameraStatus("starting");
@@ -327,21 +319,6 @@ export default function DoormanScanner() {
             </div>
           </div>
 
-          {/* Manual entry */}
-          <div className="px-4 pb-4 space-y-3">
-            <p className="text-xs text-zinc-500 text-center">Or paste QR data manually</p>
-            <div className="flex gap-2">
-              <Input
-                placeholder="Paste QR data..."
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 text-white h-11 rounded-xl"
-              />
-              <Button className="h-11 rounded-xl bg-primary" onClick={handleManualSubmit} disabled={processing}>
-                <Search className="w-4 h-4" />
-              </Button>
-            </div>
-          </div>
         </div>
       )}
 
