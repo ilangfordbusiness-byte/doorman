@@ -10,6 +10,7 @@ import { Haptics, NotificationType } from "@capacitor/haptics";
 import { Share } from "@capacitor/share";
 import { Filesystem, Directory, Encoding } from "@capacitor/filesystem";
 import { AppTrackingTransparency } from "capacitor-plugin-app-tracking-transparency";
+import { ScreenBrightness } from "@capacitor-community/screen-brightness";
 
 // The one module that talks to Capacitor. Pages, hooks and the data layer
 // import from here and never from @capacitor/* directly — the same rule that
@@ -100,6 +101,50 @@ export function onAppStateChange(cb) {
   if (!isNative()) return () => {};
   const handle = App.addListener("appStateChange", (s) => cb(!!s.isActive));
   return () => { handle.then((h) => h.remove()); };
+}
+
+// --- Screen brightness (guest pass) ------------------------------------------
+
+// The brightness to return to, read when the pass first raises it. null means
+// we have not changed the screen.
+let brightnessBefore = null;
+// Calls run one after another so a quick open/close cannot restore before the
+// raise has finished.
+let brightnessQueue = Promise.resolve();
+
+// Turn the screen to full brightness, like Apple Wallet does for a pass, so the
+// door scanner reads the QR quickly. iOS app only: browsers have no brightness
+// API. Old app builds have no plugin, so every failure is ignored.
+export function raiseScreenBrightness() {
+  if (!isNative()) return Promise.resolve();
+  brightnessQueue = brightnessQueue.then(async () => {
+    try {
+      if (brightnessBefore === null) {
+        const { brightness } = await ScreenBrightness.getBrightness();
+        brightnessBefore = brightness;
+      }
+      await ScreenBrightness.setBrightness({ brightness: 1 });
+    } catch {
+      // No plugin in this build, or the call failed: leave the screen alone.
+    }
+  });
+  return brightnessQueue;
+}
+
+// Put the screen back to what it was before raiseScreenBrightness().
+export function restoreScreenBrightness() {
+  if (!isNative()) return Promise.resolve();
+  brightnessQueue = brightnessQueue.then(async () => {
+    if (brightnessBefore === null) return;
+    const before = brightnessBefore;
+    brightnessBefore = null;
+    try {
+      await ScreenBrightness.setBrightness({ brightness: before });
+    } catch {
+      // Nothing to do.
+    }
+  });
+  return brightnessQueue;
 }
 
 // --- Sign in with Apple -----------------------------------------------------
