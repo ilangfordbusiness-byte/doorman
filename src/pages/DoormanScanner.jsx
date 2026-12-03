@@ -2,12 +2,11 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "@/api/data";
 import jsQR from "jsqr";
-import { ArrowLeft, Search, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList } from "lucide-react";
+import { ArrowLeft, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import TicketSalesQR from "@/components/TicketSalesQR";
 import { hapticSuccess, hapticError } from "@/lib/native";
-import { visibleCrop } from "@/lib/liveQr";
+import { centerSquare, visibleCrop } from "@/lib/liveQr";
 
 // Decode every Nth frame: getImageData + jsQR per animation frame is the
 // hottest thing on a phone at the door; every 2nd frame is still ~30 scans/s.
@@ -31,7 +30,6 @@ export default function DoormanScanner() {
   const [mode, setMode] = useState("scan");
   const [result, setResult] = useState(null);
   const [processing, setProcessing] = useState(false);
-  const [manualCode, setManualCode] = useState("");
   const [cameraStatus, setCameraStatus] = useState("starting"); // starting, active, error
   const [debugMsg, setDebugMsg] = useState("");
   const [event, setEvent] = useState(null);
@@ -126,11 +124,12 @@ export default function DoormanScanner() {
           if (frame % DECODE_EVERY === 0 && video.readyState >= 2 && video.videoWidth > 0) {
             const canvas = canvasRef.current;
             if (canvas) {
-              // Decode the part of the frame that is on screen (the video is
-              // object-cover in a short box), not the hidden top and bottom.
-              const { sx, sy, sw, sh } = visibleCrop(
+              // Decode the centre square of the part of the frame that is on
+              // screen: it is where the aiming frame is, and it keeps the
+              // decode time the same when the camera box is tall.
+              const { sx, sy, sw, sh } = centerSquare(visibleCrop(
                 video.videoWidth, video.videoHeight, video.clientWidth, video.clientHeight,
-              );
+              ));
               if (canvas.width !== sw) canvas.width = sw;
               if (canvas.height !== sh) canvas.height = sh;
               const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -200,11 +199,6 @@ export default function DoormanScanner() {
     processingRef.current = false;
   }
 
-  async function handleManualSubmit() {
-    if (!manualCode.trim()) return;
-    handleScannedData(manualCode.trim());
-  }
-
   async function handleCheckInAction() {
     if (!lastQrData.current || processing) return;
     setProcessing(true);
@@ -225,7 +219,6 @@ export default function DoormanScanner() {
   function resetScanner() {
     setResult(null);
     setMode("scan");
-    setManualCode("");
     lastQrData.current = "";
     processingRef.current = false;
     setCameraStatus("starting");
@@ -235,7 +228,9 @@ export default function DoormanScanner() {
   const cameraLabel = SHOW_DEBUG && debugMsg ? debugMsg : CAMERA_LABEL[cameraStatus];
 
   return (
-    <div className="min-h-screen bg-black text-white flex flex-col">
+    // 100dvh is the visible height in mobile browsers (100vh also counts the
+    // area under the address bar). Browsers without dvh keep min-h-screen.
+    <div className="min-h-screen bg-black text-white flex flex-col" style={{ minHeight: "100dvh" }}>
       {/* Header */}
       <div className="flex items-center gap-3 px-4 pt-4 pb-2 z-10">
         <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/10" onClick={() => {
@@ -273,11 +268,12 @@ export default function DoormanScanner() {
 
       {mode === "scan" && (
         <div className="flex-1 flex flex-col">
-          {/* Camera View */}
-          <div className="relative mx-4 rounded-2xl overflow-hidden bg-zinc-900" style={{ height: "55vw", maxHeight: 360 }}>
+          {/* Camera View: fills the screen between the header and the hint.
+              The video is absolute so it takes the box size on every browser. */}
+          <div className="relative flex-1 min-h-[240px] mx-4 rounded-2xl overflow-hidden bg-zinc-900">
             <video
               ref={videoRef}
-              className="w-full h-full object-cover"
+              className="absolute inset-0 w-full h-full object-cover"
               playsInline
               muted
               autoPlay
@@ -290,9 +286,11 @@ export default function DoormanScanner() {
               </div>
             )}
 
-            {/* Scanning overlay */}
+            {/* Scanning overlay. The frame is about 45% of the width on purpose:
+                a pass that fills it is about 15 cm away, where every iPhone
+                camera can focus. A larger frame makes staff move too close. */}
             <div className="absolute inset-0 flex items-center justify-center">
-              <div className="w-56 h-56 border-2 border-white/30 rounded-3xl relative">
+              <div className="w-40 h-40 border-2 border-white/30 rounded-3xl relative">
                 <div className="absolute top-0 left-0 w-8 h-8 border-t-2 border-l-2 border-primary rounded-tl-xl" />
                 <div className="absolute top-0 right-0 w-8 h-8 border-t-2 border-r-2 border-primary rounded-tr-xl" />
                 <div className="absolute bottom-0 left-0 w-8 h-8 border-b-2 border-l-2 border-primary rounded-bl-xl" />
@@ -301,46 +299,17 @@ export default function DoormanScanner() {
               </div>
             </div>
 
-            <div className="absolute bottom-2 left-0 right-0 text-center">
-              <p className="text-xs text-white/60">Point at guest's QR code</p>
+            <div className="absolute bottom-3 left-0 right-0 text-center">
+              <p className="text-xs text-white/70">Point at guest's QR code</p>
             </div>
           </div>
 
-          {/* Camera status */}
-          {cameraLabel && (
-            <p className="text-center text-[10px] text-zinc-600 mt-1 px-4 truncate">{cameraLabel}</p>
-          )}
-
-          {/* Tips */}
-          <div className="px-4 pt-2">
-            <div className="grid grid-cols-3 gap-2 mb-3">
-              {[
-                { emoji: "📲", text: "Ask guest to show QR pass" },
-                { emoji: "🔍", text: "Point camera at the code" },
-                { emoji: "✅", text: "Tap Check In to confirm" },
-              ].map((tip, i) => (
-                <div key={i} className="bg-zinc-900 rounded-xl p-2.5 text-center border border-zinc-800">
-                  <p className="text-lg mb-1">{tip.emoji}</p>
-                  <p className="text-[10px] text-zinc-400 leading-tight">{tip.text}</p>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Manual entry */}
-          <div className="px-4 pb-4 space-y-3">
-            <p className="text-xs text-zinc-500 text-center">Or paste QR data manually</p>
-            <div className="flex gap-2">
-              <Input
-                placeholder="Paste QR data..."
-                value={manualCode}
-                onChange={(e) => setManualCode(e.target.value)}
-                className="bg-zinc-900 border-zinc-800 text-white h-11 rounded-xl"
-              />
-              <Button className="h-11 rounded-xl bg-primary" onClick={handleManualSubmit} disabled={processing}>
-                <Search className="w-4 h-4" />
-              </Button>
-            </div>
+          {/* Hint and camera status */}
+          <div className="px-4 pt-3 text-center" style={{ paddingBottom: "max(1rem, env(safe-area-inset-bottom))" }}>
+            <p className="text-xs text-zinc-400">Hold the phone about 20 cm from the guest's screen</p>
+            {cameraLabel && (
+              <p className="text-[10px] text-zinc-600 mt-1 truncate">{cameraLabel}</p>
+            )}
           </div>
         </div>
       )}

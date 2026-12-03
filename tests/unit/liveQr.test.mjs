@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   COMPACT_SIG_CHARS, REFETCH_MARGIN, buildCompactCode, buildLiveCode, buildV2Code, canFetch,
-  clockOffsetMs, liveTick, prepareBatch, retryDelayMs, visibleCrop,
+  centerSquare, clockOffsetMs, liveTick, prepareBatch, retryDelayMs, visibleCrop,
 } from "../../src/lib/liveQr.js";
 import { COMPACT_SIG_CHARS as SERVER_SIG_CHARS, parseQrData } from "../../supabase/functions/_shared/qrCode.ts";
 
@@ -242,4 +242,14 @@ test("parseQrData: never throws on other input", () => {
   assert.equal(parseQrData("").kind, "invalid");
   assert.equal(parseQrData("   ").kind, "invalid");
   assert.deepEqual(parseQrData(btoa("{}")), { kind: "invalid", error: "Incomplete QR data" });
+});
+
+test("centerSquare: the centre square of a crop, inside the crop", () => {
+  // Tall crop (a tall camera box on a 720x1280 frame).
+  assert.deepEqual(centerSquare({ sx: 0, sy: 40, sw: 720, sh: 1200 }), { sx: 0, sy: 280, sw: 720, sh: 720 });
+  // Wide crop.
+  assert.deepEqual(centerSquare({ sx: 44, sy: 0, sw: 1192, sh: 720 }), { sx: 280, sy: 0, sw: 720, sh: 720 });
+  // Already square, and an unknown size, are returned as they are.
+  assert.deepEqual(centerSquare({ sx: 3, sy: 5, sw: 400, sh: 400 }), { sx: 3, sy: 5, sw: 400, sh: 400 });
+  assert.deepEqual(centerSquare({ sx: 0, sy: 0, sw: 0, sh: 0 }), { sx: 0, sy: 0, sw: 0, sh: 0 });
 });

@@ -125,3 +125,12 @@ export function visibleCrop(videoW, videoH, boxW, boxH) {
   else sh = Math.max(1, Math.min(videoH, Math.round(videoW / boxRatio)));
   return { sx: Math.floor((videoW - sw) / 2), sy: Math.floor((videoH - sh) / 2), sw, sh };
 }
+
+// The centre square of a crop from visibleCrop(). The scanner's aiming frame
+// is in the centre of the camera box, so the scanner decodes only this square:
+// a tall camera box then costs no more decode time than a short one.
+export function centerSquare({ sx, sy, sw, sh }) {
+  const side = Math.min(sw, sh);
+  if (!(side > 0)) return { sx, sy, sw, sh };
+  return { sx: sx + Math.floor((sw - side) / 2), sy: sy + Math.floor((sh - side) / 2), sw: side, sh: side };
+}
