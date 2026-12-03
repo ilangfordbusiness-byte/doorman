@@ -12,6 +12,9 @@ import { LIVE_QR_PERIOD_MS, liveQrSig, liveQrWindow } from '../_shared/tickets.t
 // whose clock runs slightly behind still has the code it's looking for.
 const BACKFILL = 3;
 const COUNT = 33; // BACKFILL + ~5 min forward at a 10s period
+// Kill switch for the compact code. The secret LIVE_QR_COMPACT=false makes
+// every pass go back to the JSON code on its next batch, with no deploy.
+const COMPACT = Deno.env.get('LIVE_QR_COMPACT') !== 'false';
 
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -54,7 +57,14 @@ Deno.serve(async (req) => {
       gid: entry.id,
       period_ms: LIVE_QR_PERIOD_MS,
       start_window: start,
+      // Full signatures: iOS builds up to 1.0.5 put them in the JSON code.
       sigs,
+      // Tells the pass that validateQR reads the compact DM3 code (see
+      // _shared/qrCode.ts). A pass that gets no flag builds the JSON code, so
+      // validateQR must be deployed before this function.
+      ...(COMPACT ? { compact: true } : {}),
+      // The server clock, so the pass does not depend on the phone clock.
+      now_ms: Date.now(),
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

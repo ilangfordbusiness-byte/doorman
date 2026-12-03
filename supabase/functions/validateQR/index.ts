@@ -1,8 +1,11 @@
 // Doorman scanner: validates a QR payload and (on action=check_in) atomically
 // checks the guest in. Only the host, accepted co-hosts, or registered staff
-// of that event may scan. QR wire format is unchanged from the original app.
+// of that event may scan. The three QR wire formats (static, live JSON, compact
+// live) are parsed in _shared/qrCode.ts. The first two are unchanged from the
+// original app, so old app builds, ticket emails and Wallet passes keep working.
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
 import { eventZone } from '../_shared/eventTime.ts';
+import { COMPACT_SIG_CHARS, parseQrData } from '../_shared/qrCode.ts';
 import { LIVE_QR_TOL, LIVE_QR_VERSION, liveQrSig, liveQrWindow, sigEqual } from '../_shared/tickets.ts';
 
 Deno.serve(async (req) => {
@@ -33,41 +36,40 @@ Deno.serve(async (req) => {
       eid = e.event_id;
     } else {
       if (!qr_data) return json({ valid: false, error: 'No QR data provided' });
-      let payload;
-      try {
-        payload = JSON.parse(atob(qr_data));
-      } catch {
-        return json({ valid: false, error: 'Invalid QR code format' });
-      }
-      ({ eid, gid } = payload);
-      if (!eid || !gid) return json({ valid: false, error: 'Incomplete QR data' });
+      const parsed = parseQrData(qr_data, LIVE_QR_VERSION);
+      if (parsed.kind === 'invalid') return json({ valid: false, error: parsed.error });
+      gid = parsed.gid;
 
       const { data: e } = await svc.from('guestlist_entries').select('*').eq('id', gid).maybeSingle();
       if (!e) return json({ valid: false, error: 'Guest not found' });
-      if (e.event_id !== eid) {
-        return json({ valid: false, error: 'QR code is for a different event' });
+      if (parsed.kind === 'compact') {
+        // The compact code has no event id: the entry gives the event.
+        eid = e.event_id;
+      } else {
+        eid = parsed.eid;
+        if (e.event_id !== eid) {
+          return json({ valid: false, error: 'QR code is for a different event' });
+        }
       }
 
-      if (payload.v === LIVE_QR_VERSION) {
+      if (parsed.kind === 'live' || parsed.kind === 'compact') {
         // Rotating live code: the window must be current (bounds how long a
         // screenshot stays valid and absorbs clock skew), and the HMAC must
-        // verify against the entry's server-only qr_secret.
-        const { c, sig } = payload;
-        if (typeof c !== 'number' || typeof sig !== 'string') {
-          return json({ valid: false, error: 'Incomplete QR data' });
-        }
-        if (Math.abs(c - liveQrWindow()) > LIVE_QR_TOL) {
+        // verify against the entry's server-only qr_secret. Both forms sign the
+        // same message. The compact form carries the first COMPACT_SIG_CHARS
+        // characters of the signature; the JSON form must carry all of it.
+        if (Math.abs(parsed.window - liveQrWindow()) > LIVE_QR_TOL) {
           return json({ valid: false, expired: true, error: 'This pass has expired — ask the guest to refresh their code.' });
         }
-        const expected = await liveQrSig(e.qr_secret, eid, gid, c);
-        if (!sigEqual(expected, sig)) {
+        const full = await liveQrSig(e.qr_secret, eid, gid, parsed.window);
+        const expected = parsed.kind === 'compact' ? full.slice(0, COMPACT_SIG_CHARS) : full;
+        if (!sigEqual(expected, parsed.sig)) {
           return json({ valid: false, error: 'Invalid QR code. Possible forgery.' });
         }
         liveCode = true;
       } else {
         // Static single-use code.
-        if (!payload.sec) return json({ valid: false, error: 'Incomplete QR data' });
-        if (e.qr_secret !== payload.sec) {
+        if (e.qr_secret !== parsed.sec) {
           return json({ valid: false, error: 'Invalid QR code. Possible forgery.' });
         }
       }

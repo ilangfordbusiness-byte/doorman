@@ -75,6 +75,9 @@ supabase/
   functions/         Edge functions, one directory each (Deno, TypeScript)
     _shared/         db.ts (service client, getCaller, json, preflight),
                      email.ts (Resend), tickets.ts (pricing, QR, ticket email),
+                     qrCode.ts (parses the three pass formats validateQR reads:
+                     static, live JSON, compact live `DM3.`; keep in step with
+                     src/lib/liveQr.js, which builds the live codes),
                      connect.ts (payout-account resolution),
                      meta.ts (Meta Conversions API for organiser ad tracking),
                      owner.ts (ownsEntry/sameEmail: "is this my ticket" checks
@@ -156,6 +159,7 @@ npm install
 ./dev.sh reset      # wipe and re-apply all migrations first
 ./dev.sh test       # reset DB and run the three SQL suites
 npm run lint        # eslint (src/pages, src/components, excluding ui/ and lib/)
+npm run test:unit   # node --test over tests/unit (live pass logic, door QR parser)
 npm run typecheck   # tsc over jsconfig.json (checkJs)
 npm run build       # production build
 ```

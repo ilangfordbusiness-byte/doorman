@@ -9,6 +9,7 @@
     "lint": "eslint . --quiet",
     "lint:fix": "eslint . --fix",
     "typecheck": "tsc -p ./jsconfig.json",
+    "test:unit": "node --experimental-strip-types --test \"tests/unit/*.test.mjs\"",
     "preview": "vite preview",
     "ios:sync": "vite build && cap sync ios",
     "ios:open": "cap open ios",
