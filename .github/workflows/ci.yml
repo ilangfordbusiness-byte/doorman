@@ -1,5 +1,5 @@
 # CI for every PR and for main: the same checks CLAUDE.md asks for before a PR.
-#   app  — npm run lint, typecheck, build
+#   app  — npm run lint, test:unit, typecheck, build
 #   db   — boots the local Supabase stack in Docker and runs the three SQL
 #          suites exactly like `./dev.sh test` (fresh DB, all migrations applied).
 #   migrate — on pushes to main only, after app and db pass: applies new
@@ -32,6 +32,8 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run lint
+      # node --test over tests/unit: the live pass logic and the door's QR parser.
+      - run: npm run test:unit
       # main currently has ~400 pre-existing checkJs errors (shadcn primitives
       # inferred as {} props). Reported, not blocking, until that is paid down.
       - run: npm run typecheck

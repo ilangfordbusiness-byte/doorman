@@ -113,6 +113,7 @@ k6 run -e SUPABASE_URL=$SUPABASE_URL -e ANON_KEY=$ANON_KEY \
 - each guest is scanned one time. the scanners stop when all guests are checked in. with 1,250 guests and 20 scanners that is about 3 minutes.
 - `SCAN_CODE_SOURCE=batch` (default): the scanner gets the code of the guest from `liveQrBatch`. this adds one `liveQrBatch` call for each scan.
 - `SCAN_CODE_SOURCE=local`: k6 signs the code with the seeded `qr_secret`. scans then add no `liveQrBatch` load.
+- `SCAN_CODE_FORMAT=auto` (default): scans send the compact `DM3` code, as current clients do. `SCAN_CODE_FORMAT=v2`: scans send the JSON code of iOS builds up to 1.0.5.
 - `SCANNERS` is 50 at most. it is also limited by the number of seeded staff.
 - run `seed.mjs verify` after each run. `checked_in` must equal `scans_checked_in`. then run `seed.mjs reset`.
 

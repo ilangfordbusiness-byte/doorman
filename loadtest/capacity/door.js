@@ -37,6 +37,11 @@ const SCAN_MAX_S = num("SCAN_MAX_S", 3);
 // local: the code is signed in k6 from the seeded qr_secret, so scans add no liveQrBatch load.
 const SCAN_CODE_SOURCE = __ENV.SCAN_CODE_SOURCE || "batch";
 
+// auto: the compact DM3 code (from a batch only when the batch says `compact`).
+// v2: the JSON code of old app builds, to test that validateQR still reads it.
+const SCAN_CODE_FORMAT = __ENV.SCAN_CODE_FORMAT || "auto";
+if (SCAN_CODE_FORMAT !== "auto" && SCAN_CODE_FORMAT !== "v2") throw new Error("SCAN_CODE_FORMAT must be auto or v2");
+
 if (GUESTS < 1) throw new Error("the state file has no guests with entries");
 if (SCANNERS < 1) throw new Error("the state file has no door staff. Seed with USERS greater than GUESTS.");
 if (SCAN_CODE_SOURCE !== "batch" && SCAN_CODE_SOURCE !== "local") throw new Error("SCAN_CODE_SOURCE must be batch or local");
@@ -78,18 +83,30 @@ export const options = {
 // The same deadline for every VU, measured from the start of the test.
 const secondsLeft = () => DURATION_S - exec.instance.currentTestRunDuration / 1000;
 
+// The two codes the pass can show (src/lib/liveQr.js). The compact one is what
+// current clients show when liveQrBatch sends `compact: true`; the JSON one is
+// what iOS builds up to 1.0.5 show.
+const compactCode = (gid, win, sig) =>
+  `DM3.${gid.replace(/-/g, "").toUpperCase()}.${win.toString(36).toUpperCase()}.${sig.slice(0, 20).toUpperCase()}`;
+const v2Code = (eid, gid, win, sig) => encoding.b64encode(JSON.stringify({ v: 2, eid, gid, c: win, sig }));
+
 function liveCode(batch) {
-  const win = Math.floor(Date.now() / batch.period_ms);
+  // The server clock when the batch has it, as the pass does.
+  const now = typeof batch.now_ms === "number" ? batch.now_ms : Date.now();
+  const win = Math.floor(now / batch.period_ms);
   const sig = batch.sigs[win - batch.start_window];
   if (!sig) return null;
-  // The payload the pass renders (renderLiveToken in src/pages/GuestPass.jsx).
-  return encoding.b64encode(JSON.stringify({ v: 2, eid: batch.eid, gid: batch.gid, c: win, sig }));
+  return batch.compact === true && SCAN_CODE_FORMAT !== "v2"
+    ? compactCode(batch.gid, win, sig)
+    : v2Code(batch.eid, batch.gid, win, sig);
 }
 
 function localCode(guest) {
   const win = Math.floor(Date.now() / LIVE_QR_PERIOD_MS);
   const sig = crypto.hmac("sha256", guest.qr_secret, `v2.${meta.event_id}.${guest.entry_id}.${win}`, "hex");
-  return encoding.b64encode(JSON.stringify({ v: 2, eid: meta.event_id, gid: guest.entry_id, c: win, sig }));
+  return SCAN_CODE_FORMAT === "v2"
+    ? v2Code(meta.event_id, guest.entry_id, win, sig)
+    : compactCode(guest.entry_id, win, sig);
 }
 
 // Returns "ok", "inactive" (the guest is checked in: the pass stops) or "error".

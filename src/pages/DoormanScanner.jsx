@@ -7,9 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import TicketSalesQR from "@/components/TicketSalesQR";
 import { hapticSuccess, hapticError } from "@/lib/native";
+import { visibleCrop } from "@/lib/liveQr";
 
-// Decode every Nth frame: a full-frame getImageData + jsQR per animation frame
-// is the hottest thing on a phone at the door; every 2nd frame is still ~30 scans/s.
+// Decode every Nth frame: getImageData + jsQR per animation frame is the
+// hottest thing on a phone at the door; every 2nd frame is still ~30 scans/s.
 const DECODE_EVERY = 2;
 // Camera diagnostics are for development only.
 const SHOW_DEBUG = import.meta.env.DEV;
@@ -89,7 +90,11 @@ export default function DoormanScanner() {
     async function init() {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" } },
+          // Without a size the browser gives 640x480, and a pass held at arm's
+          // length is then under 2 px for each QR module. `ideal` is a
+          // preference: a camera that cannot do 720p gives its nearest size,
+          // and the request never fails with OverconstrainedError.
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: false,
         });
 
@@ -121,11 +126,16 @@ export default function DoormanScanner() {
           if (frame % DECODE_EVERY === 0 && video.readyState >= 2 && video.videoWidth > 0) {
             const canvas = canvasRef.current;
             if (canvas) {
-              canvas.width = video.videoWidth;
-              canvas.height = video.videoHeight;
+              // Decode the part of the frame that is on screen (the video is
+              // object-cover in a short box), not the hidden top and bottom.
+              const { sx, sy, sw, sh } = visibleCrop(
+                video.videoWidth, video.videoHeight, video.clientWidth, video.clientHeight,
+              );
+              if (canvas.width !== sw) canvas.width = sw;
+              if (canvas.height !== sh) canvas.height = sh;
               const ctx = canvas.getContext("2d", { willReadFrequently: true });
-              ctx.drawImage(video, 0, 0);
-              const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+              const imageData = ctx.getImageData(0, 0, sw, sh);
               const code = jsQR(imageData.data, imageData.width, imageData.height, {
                 inversionAttempts: "attemptBoth",
               });

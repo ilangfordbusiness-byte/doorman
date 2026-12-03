@@ -3,6 +3,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { api } from "@/api/data";
 import { isOwnEntry } from "@/lib/ownEntry";
+import { canFetch, liveTick, prepareBatch } from "@/lib/liveQr";
 import { QRCodeSVG } from "qrcode.react";
 import { ArrowLeft, Shield, Send, ChevronLeft, ChevronRight, Clock as ClockIcon, ScanLine } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,6 +39,9 @@ export default function GuestPass() {
   const watchIdRef = useRef(null);
   const liveBatchRef = useRef(null);
   const liveFetchingRef = useRef(false);
+  // Failed liveQrBatch attempts in a row, and when the last one started: the
+  // delay before the next attempt grows from 1 s to 15 s (canFetch).
+  const liveRetryRef = useRef({ failures: 0, lastAttempt: 0 });
   const [liveError, setLiveError] = useState(false); // live-pass batch failed to load
   const [walletBusy, setWalletBusy] = useState(false);
   const walletRef = useRef(null);
@@ -221,6 +225,7 @@ export default function GuestPass() {
     if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null; }
     liveBatchRef.current = null;
     liveFetchingRef.current = false;
+    liveRetryRef.current = { failures: 0, lastAttempt: 0 };
   }
 
   async function generateQR(entry, evt) {
@@ -247,24 +252,38 @@ export default function GuestPass() {
   function startLiveQr(entry) {
     setQrData("");
     setLiveError(false);
-    fetchLiveBatch(entry.id);
+    fetchLiveBatch(entry.id, true);
     intervalRef.current = setInterval(() => renderLiveToken(entry.id), 1000);
   }
 
-  async function fetchLiveBatch(entryId) {
+  // `force` skips the retry delay (first load, and the "Try again" button).
+  async function fetchLiveBatch(entryId, force = false) {
     if (liveFetchingRef.current) return;
+    const retry = liveRetryRef.current;
+    if (!force && !canFetch(Date.now(), retry.lastAttempt, retry.failures)) return;
     liveFetchingRef.current = true;
+    retry.lastAttempt = Date.now();
     try {
+      const sentAt = Date.now();
       const res = await api.functions.invoke("liveQrBatch", { entry_id: entryId });
-      if (res?.data?.sigs?.length) {
-        liveBatchRef.current = { ...res.data, entryId };
+      // The entry or the mode changed while the request was open: drop it.
+      if (entryRef.current?.id !== entryId || !liveModeRef.current) return;
+      const batch = prepareBatch(res?.data, entryId, sentAt, Date.now());
+      if (batch) {
+        liveBatchRef.current = batch;
         setLiveError(false);
+        // A batch that has no code for the current time (only possible with
+        // an old server and a wrong phone clock) counts as a failed attempt,
+        // so the next fetch waits.
+        retry.failures = liveTick(batch, Date.now()).outOfRange ? retry.failures + 1 : 0;
         renderLiveToken(entryId);
       } else {
+        retry.failures += 1;
         setLiveError(true);
       }
     } catch (e) {
       console.error("Failed to load live pass:", e);
+      retry.failures += 1;
       setLiveError(true);
     } finally {
       liveFetchingRef.current = false;
@@ -275,22 +294,23 @@ export default function GuestPass() {
     if (!entry) return;
     setLiveError(false);
     liveBatchRef.current = null;
-    fetchLiveBatch(entry.id);
+    fetchLiveBatch(entry.id, true);
   }
 
+  // The window comes from the server clock (the batch holds the offset), so a
+  // wrong phone clock does not change the code. See src/lib/liveQr.js.
   function renderLiveToken(entryId) {
     const b = liveBatchRef.current;
-    if (!b || b.entryId !== entryId) return;
-    const win = Math.floor(Date.now() / b.period_ms);
-    const idx = win - b.start_window;
-    if (idx < 0) return; // our clock is behind the batch; wait for it to catch up
-    if (idx >= b.sigs.length) {
-      fetchLiveBatch(entryId); // batch spent — refetch, keep last code until it arrives
+    if (!b || b.entryId !== entryId) {
+      // No batch yet (the first fetch failed): try again, with the retry delay.
+      if (!b && entryRef.current?.id === entryId) fetchLiveBatch(entryId);
       return;
     }
-    setQrData(btoa(JSON.stringify({ v: 2, eid: b.eid, gid: b.gid, c: win, sig: b.sigs[idx] })));
+    const tick = liveTick(b, Date.now());
+    // With no code for this time, the last code stays until a batch arrives.
+    if (tick.code) setQrData(tick.code);
     // Refetch a little before the batch runs out so rotation never stalls.
-    if (idx >= b.sigs.length - 7) fetchLiveBatch(entryId);
+    if (tick.refetch) fetchLiveBatch(entryId);
   }
 
   async function addToWallet() {
@@ -391,15 +411,20 @@ export default function GuestPass() {
           </div>
 
           {/* QR Section */}
-          <div className="p-6 flex flex-col items-center">
+          <div className="px-3 py-6 flex flex-col items-center">
             {isApproved && qrData && (
               <>
-                <div className="relative z-30">
-                  <div className="w-52 h-52 bg-white rounded-2xl p-3 flex items-center justify-center">
+                {/* As large as the card permits, up to 288px: a door camera
+                    reads large modules from further away and with less focus.
+                    The white border is the QR quiet zone (marginSize, 4
+                    modules), so it grows and shrinks with the code. Sizes are
+                    in px, not rem: the root font size must not change them. */}
+                <div className="relative z-30 w-full max-w-[288px]">
+                  <div className="aspect-square bg-white rounded-2xl overflow-hidden">
                     {/* Rendered locally: the signed payload never leaves the
                         device and the pass still works with no signal at the door. */}
-                    <QRCodeSVG value={qrData} size={200} level="M" bgColor="#FFFFFF" fgColor="#000000"
-                      className="w-full h-full" role="img" aria-label="QR Code" key={qrData} />
+                    <QRCodeSVG value={qrData} size={288} level="M" marginSize={4} bgColor="#FFFFFF" fgColor="#000000"
+                      className="block w-full h-full" role="img" aria-label="QR Code" key={qrData} />
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 mt-5 text-xs text-muted-foreground">
