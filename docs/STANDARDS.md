@@ -72,6 +72,9 @@ with it.
   `host_notes`, `stripe_account_id`, `meta_capi_token` (write-only: managers set
   it, never read it back), promoter counters (write). Access goes
   through validating RPCs (`get_event_private`, `my_qr_payload`, …).
+- **`event_door_links` is service-role only** (no grants, no policies): its
+  `token` is the whole permission to scan an event's tickets. Only the
+  `doorLinks` and `validateQR` edge functions read it.
 - Because of column grants, **`select('*')` fails on protected tables** — use
   explicit column lists (the compat layer's entity definitions already do).
 - Edge functions that are invoked by machines (webhooks, cron) authenticate via

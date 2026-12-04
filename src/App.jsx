@@ -57,6 +57,7 @@ const Unsubscribe = lazy(() => import('./pages/Unsubscribe'));
 const NativeReturn = lazy(() => import('./pages/NativeReturn'));
 const DoorLists = lazy(() => import('./pages/DoorLists'));
 const DoorListCheckIn = lazy(() => import('./pages/DoorListCheckIn'));
+const DoorLinkScanner = lazy(() => import('./pages/DoorLinkScanner'));
 
 const PageLoader = () => (
   <div className="fixed inset-0 flex items-center justify-center bg-background">
@@ -101,6 +102,11 @@ const AuthenticatedApp = () => {
   // The "Unsubscribe" link in every email lands here; the link carries its own token.
   if (pathname === '/unsubscribe') {
     return <Suspense fallback={<PageLoader />}><Unsubscribe /></Suspense>;
+  }
+  // A door scanner link (/scan#token) opens the scanner for one event with no
+  // account. It is the same with or without a session: the link decides.
+  if (pathname === '/scan') {
+    return <Suspense fallback={<PageLoader />}><DoorLinkScanner /></Suspense>;
   }
   // Stripe redirects the iOS app's browser sheet here; it hands back to the app.
   if (pathname === '/native/return') {
