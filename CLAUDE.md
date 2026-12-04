@@ -21,6 +21,8 @@ DoorMan is an events app for hosts, guests, promoters, and door staff:
   QR guest pass, transfer tickets, chat in the event, and see who is going.
 - **Promoters** get a referral code per event and earn commissions on sales.
 - **Door staff** scan QR passes with the doorman scanner to check guests in.
+  A host can also give someone a **scanner link** for one event: it opens the
+  scanner in a phone browser with no account.
 - **Admins** (super-admin only) manage users and events and can impersonate.
 
 Money flows through Stripe Connect. Ticket prices are stored in integer minor
@@ -83,6 +85,9 @@ src/
                      /e/<slug>[/<promoter name>] when the names are set, else the long
                      /event/<id>[?ref=<code>] link; also name validation and the
                      short-to-long redirect target. No imports (unit-tested as is).
+    doorLinkCapture.js  First import of main.jsx, imports nothing: moves a door
+                     scanner link's token from the URL fragment (/scan#token) to
+                     localStorage before any other module can read the URL
   utils/index.ts     createPageUrl helper
   App.jsx            Router, auth gate, lazy-loaded routes
   main.jsx           Entry point
@@ -106,7 +111,11 @@ supabase/
                      connect.ts (payout-account resolution),
                      meta.ts (Meta Conversions API for organiser ad tracking),
                      owner.ts (ownsEntry/sameEmail: "is this my ticket" checks
-                     by user id or email ignoring case; never phone)
+                     by user id or email ignoring case; never phone),
+                     doorLink.ts (door scanner links: token format, the rule for
+                     when a link works, resolveDoorLink; used by doorLinks and
+                     validateQR),
+                     eventTime.ts (event wall-clock helpers in the event's zone)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
   templates/         Branded auth emails (confirmation, recovery, email change);
                      links go to /auth/confirm on our domain, never *.supabase.co
@@ -137,6 +146,7 @@ dev.sh               One-command local stack
 | `/invite/:code` | InvitePage | invitee |
 | `/pass/:id` | GuestPass (QR) | guest |
 | `/scanner` | DoormanScanner | host, co-host, staff |
+| `/scan` | DoorLinkScanner (DoormanScanner in link mode: scan and check in for one event, nothing else) | anyone who holds a door scanner link; no session needed |
 | `/business/*` | Business account pages | business owners and team members |
 | `/business/:id/invite` | BusinessInvite (accept/decline a team invite) | invitee |
 | `/admin` | Admin | super-admin |
@@ -148,7 +158,10 @@ dev.sh               One-command local stack
 Money and side effects live here: `createTicketCheckout`, `ticketWebhook`
 (Stripe, exactly-once fulfilment), `refundTicket`, `stripeConnect`,
 `payPromoterCommissions`, ticket transfers (`initiateTicketTransfer`,
-`acceptTicketTransfer`), `validateQR` (door check-in), `sendTicketEmail`,
+`acceptTicketTransfer`), `validateQR` (door check-in; a caller is a signed-in
+staff member, or a door scanner link in the `x-door-link` header), `doorLinks`
+(door scanner links: `create` / `list` / `revoke` for the event's managers,
+`info` for the link holder), `sendTicketEmail`,
 notifications (`notifyEventCreated`, `notifyEventUpdate`, `notifyChatMessage`,
 `sendEventReminders`, `sendNewEventsDigest` weekly on Thursdays),
 `announcePush` (one-off push to every device, run by hand; dry run unless
@@ -172,6 +185,18 @@ link is its authentication, so it works for guests with no account.
 (`getVerifiedCaller` in `_shared/db.ts`, never the decode-only `getCaller`), and
 its GET is a short-lived HMAC-signed link, because iOS Safari only adds a pass
 from a real HTTPS navigation, which carries no Authorization header.
+
+Door scanner links (`event_door_links`, service-role only): the token in
+`/scan#<token>` is the permission, so there is no account, no anonymous sign-in
+and no profile. A link is for one event, can be revoked, and stops 12 hours
+after the event ends (`_shared/doorLink.ts`). In `validateQR` a request with the
+`x-door-link` header is judged by the link alone (a session on the same request
+is ignored): passes of that event only, no name-based check-in, no guest email,
+and it can undo only its own check-ins. Such a check-in sets
+`guestlist_entries.checked_in_via_link` and leaves `checked_in_by` null.
+`doorLinks` and `validateQR` keep `verify_jwt = true`: signed out, supabase-js
+sends the anon key as the bearer, which the gateway accepts. `/scan` is not in
+the universal-link list on purpose, so the link always opens in the browser.
 
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends

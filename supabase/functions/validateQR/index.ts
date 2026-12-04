@@ -3,7 +3,14 @@
 // of that event may scan. The three QR wire formats (static, live JSON, compact
 // live) are parsed in _shared/qrCode.ts. The first two are unchanged from the
 // original app, so old app builds, ticket emails and Wallet passes keep working.
+//
+// A second way to be authorized: a door scanner link (_shared/doorLink.ts). A
+// request with the `x-door-link` header is judged by that link alone, and any
+// user session on it is ignored. A link holder can validate and check in passes
+// of the link's event only, has no name-based check-in, gets no guest email,
+// and can undo only a check-in made through the same link.
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
+import { DOOR_LINK_HEADER, doorLinkStatus, resolveDoorLink, touchDoorLink } from '../_shared/doorLink.ts';
 import { eventZone } from '../_shared/eventTime.ts';
 import { COMPACT_SIG_CHARS, parseQrData } from '../_shared/qrCode.ts';
 import { LIVE_QR_TOL, LIVE_QR_VERSION, liveQrSig, liveQrWindow, sigEqual } from '../_shared/tickets.ts';
@@ -13,12 +20,38 @@ Deno.serve(async (req) => {
   if (pre) return pre;
   try {
     const svc = serviceClient();
-    const user = await getCaller(req, svc);
-    if (!user) return json({ error: 'Unauthorized' }, 401);
+    // `door` is set for a door scanner link, `user` for a signed-in caller:
+    // never both. A header that is present but not a working link is refused
+    // here and does not fall back to the session.
+    // deno-lint-ignore no-explicit-any
+    let user: any = null;
+    // deno-lint-ignore no-explicit-any
+    let door: any = null;
+    const linkToken = req.headers.get(DOOR_LINK_HEADER);
+    if (linkToken !== null) {
+      const check = await resolveDoorLink(svc, linkToken);
+      if (check.state !== 'ok') {
+        return json({ valid: false, link_state: check.state, error: check.error }, doorLinkStatus(check.state));
+      }
+      door = check.link;
+    } else {
+      user = await getCaller(req, svc);
+      if (!user) return json({ error: 'Unauthorized' }, 401);
+    }
 
     // event_id is the event the scanner is open for. It stays optional: iOS 1.0
     // and 1.0.1 send only qr_data, and the door list sends only guestlist_entry_id.
-    const { qr_data, guestlist_entry_id, action, event_id } = await req.json();
+    const body = await req.json();
+    const { qr_data, guestlist_entry_id, action } = body;
+    // A link is for one event: that event is the scanner's event, whatever the
+    // request says, so the cross-check below always runs for a link.
+    const event_id = door ? door.event_id : body.event_id;
+
+    // Name-based check-in is for signed-in staff. A link holder must hold a
+    // real pass: without this, a link could check in any entry id of the event.
+    if (door && guestlist_entry_id) {
+      return json({ valid: false, error: 'A scanner link can only scan passes' }, 403);
+    }
 
     // Two ways in: a scanned QR payload, or a bare guestlist entry id chosen from
     // an authorized manager/staff door list (name-based check-in). The entry-id
@@ -92,8 +125,12 @@ Deno.serve(async (req) => {
       return json({ valid: false, error: 'This event uses live passes — open the pass in the app for a fresh code.' });
     }
 
-    // Authorization: host, accepted co-host, or registered staff.
-    let isStaff = !!event && event.host_id === user.id;
+    // Authorization: host, accepted co-host, or registered staff. A door link
+    // is already authorized for its event, and the cross-check above made sure
+    // this pass is for that event, so the account checks are skipped.
+    let isStaff = !!door && !!event && event.id === door.event_id;
+    if (!isStaff && door) return json({ valid: false, error: 'Not authorized for this event' }, 403);
+    if (!isStaff) isStaff = !!event && event.host_id === user.id;
     if (!isStaff) {
       const { count: coHost } = await svc.from('event_co_hosts')
         .select('id', { count: 'exact', head: true })
@@ -123,12 +160,21 @@ Deno.serve(async (req) => {
     }
     if (!isStaff) return json({ valid: false, error: 'Not authorized for this event' }, 403);
 
+    if (door) await touchDoorLink(svc, door);
+
     // Undo a check-in (door mis-tap). Guarded so it only reverts a checked-in row.
     if (action === 'uncheck') {
-      const { data: reverted } = await svc.from('guestlist_entries').update({
+      let undo = svc.from('guestlist_entries').update({
         status: 'approved', checked_in_at: null, checked_in_by: null,
-      }).eq('id', gid).eq('status', 'checked_in').select('id');
+      }).eq('id', gid).eq('status', 'checked_in');
+      // A link undoes only its own check-ins (the stamp is cleared by the
+      // guestlist_clear_door_link trigger when the status changes).
+      if (door) undo = undo.eq('checked_in_via_link', door.id);
+      const { data: reverted } = await undo.select('id');
       if (!reverted?.length) {
+        if (door && entry.status === 'checked_in') {
+          return json({ valid: false, error: 'This guest was not checked in on this scanner link' });
+        }
         return json({ valid: false, error: 'Guest is not checked in' });
       }
       return json({ valid: true, checked_in: false, unchecked: true, guest_name: entry.guest_name, event_name: event?.title });
@@ -172,7 +218,8 @@ Deno.serve(async (req) => {
       const { data: updated } = await svc.from('guestlist_entries').update({
         status: 'checked_in',
         checked_in_at: new Date().toISOString(),
-        checked_in_by: user.id,
+        // A link check-in has no account: it is recorded against the link.
+        ...(door ? { checked_in_by: null, checked_in_via_link: door.id } : { checked_in_by: user.id }),
       }).eq('id', gid).in('status', ['approved', 'invited']).select('id');
       if (!updated?.length) {
         return json({ valid: false, already_used: true, error: 'This ticket has already been used' });
@@ -192,7 +239,8 @@ Deno.serve(async (req) => {
       valid: true,
       checked_in: false,
       guest_name: entry.guest_name,
-      guest_email: entry.guest_email,
+      // A link holder sees the name only.
+      ...(door ? {} : { guest_email: entry.guest_email }),
       event_name: event?.title,
       status: entry.status,
       plus_one: showPlusOne,

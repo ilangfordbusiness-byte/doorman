@@ -79,6 +79,9 @@ with it.
   only writer; the `events_guard_fee` trigger keeps the columns unchanged for
   client roles even if a grant is added by mistake. Never grant insert or
   update on these columns to `authenticated`.
+- **`event_door_links` is service-role only** (no grants, no policies): its
+  `token` is the whole permission to scan an event's tickets. Only the
+  `doorLinks` and `validateQR` edge functions read it.
 - Because of column grants, **`select('*')` fails on protected tables** — use
   explicit column lists (the compat layer's entity definitions already do).
 - Edge functions that are invoked by machines (webhooks, cron) authenticate via
