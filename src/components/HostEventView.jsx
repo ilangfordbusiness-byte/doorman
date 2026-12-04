@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import StatusBadge from "./StatusBadge";
 import EventCountdown from "./EventCountdown";
 import CoHostsSection from "./CoHostsSection";
+import DoorLinksSection from "./DoorLinksSection";
 import LineupSection from "./LineupSection";
 import EventChat from "./EventChat";
 import UserEmailField from "./UserEmailField";
@@ -206,6 +207,7 @@ export default function HostEventView({
                 </Button>
               </div>
             </div>
+            <div className="p-4"><DoorLinksSection event={event} /></div>
           </div>
         </Section>
 

@@ -24,7 +24,11 @@ function scannerEventParam() {
   return eventId ? { event_id: eventId } : {};
 }
 
-export default function DoormanScanner() {
+// `doorLink` is set when the scanner is opened from a door scanner link
+// (/scan, pages/DoorLinkScanner.jsx): { token, eventTitle, label, onDead }.
+// The person has no account then. The token is sent with every scan, and the
+// header shows the event and the link's name in place of Back, List and Sell.
+export default function DoormanScanner({ doorLink = null }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [mode, setMode] = useState("scan");
@@ -48,7 +52,20 @@ export default function DoormanScanner() {
   const processingRef = useRef(false);
   const lastQrData = useRef("");
 
+  // One call for both ways in. A link sends its token and no event id: the
+  // server takes the event from the link.
+  async function validate(body) {
+    if (!doorLink) return api.functions.invoke("validateQR", { ...body, ...scannerEventParam() });
+    const response = await api.doorLinks.scan(doorLink.token, body);
+    // The link was turned off or has ended: the page shows that, not a result.
+    if (response.data?.link_state) doorLink.onDead?.(response.data);
+    return response;
+  }
+
   useEffect(() => {
+    // A link holder cannot read the event (no account); the header text comes
+    // with the link, and List and Sell stay hidden because `event` stays null.
+    if (doorLink) return;
     const params = new URLSearchParams(window.location.search);
     const eid = params.get("event_id");
     if (eid) {
@@ -186,7 +203,7 @@ export default function DoormanScanner() {
     stopEverything();
 
     try {
-      const response = await api.functions.invoke("validateQR", { qr_data: data, ...scannerEventParam() });
+      const response = await validate({ qr_data: data });
       setResult(response.data);
       setMode("result");
       if (response.data?.valid) hapticSuccess(); else hapticError();
@@ -203,11 +220,7 @@ export default function DoormanScanner() {
     if (!lastQrData.current || processing) return;
     setProcessing(true);
     try {
-      const response = await api.functions.invoke("validateQR", {
-        qr_data: lastQrData.current,
-        action: "check_in",
-        ...scannerEventParam(),
-      });
+      const response = await validate({ qr_data: lastQrData.current, action: "check_in" });
       setResult(response.data);
       if (response.data?.valid) hapticSuccess(); else hapticError();
     } catch {
@@ -233,15 +246,24 @@ export default function DoormanScanner() {
     <div className="scanner-screen bg-black text-white flex flex-col">
       {/* Header */}
       <div className="flex items-center gap-3 px-4 pt-4 pb-2 z-10">
-        <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/10" onClick={() => {
-          // Back to where the scanner was opened from (door list, staff hub);
-          // the door list when it was opened directly from a link.
-          if (window.history.state?.idx > 0) navigate(-1);
-          else navigate(event ? `/event/${event.id}/door` : "/");
-        }}>
-          <ArrowLeft className="w-5 h-5" />
-        </Button>
-        <h1 className="font-heading font-bold text-lg">Door Scanner</h1>
+        {!doorLink && (
+          <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/10" onClick={() => {
+            // Back to where the scanner was opened from (door list, staff hub);
+            // the door list when it was opened directly from a link.
+            if (window.history.state?.idx > 0) navigate(-1);
+            else navigate(event ? `/event/${event.id}/door` : "/");
+          }}>
+            <ArrowLeft className="w-5 h-5" />
+          </Button>
+        )}
+        {doorLink ? (
+          <div className="min-w-0 py-0.5">
+            <h1 className="font-heading font-bold text-lg leading-tight truncate">{doorLink.eventTitle}</h1>
+            <p className="text-xs text-zinc-400 truncate">Door scanner · {doorLink.label}</p>
+          </div>
+        ) : (
+          <h1 className="font-heading font-bold text-lg">Door Scanner</h1>
+        )}
         {event && (
           <div className="ml-auto flex items-center gap-1">
             <Button
