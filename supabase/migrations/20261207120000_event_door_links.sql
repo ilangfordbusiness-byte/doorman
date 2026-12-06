@@ -12,7 +12,14 @@
 -- row at check time (supabase/functions/_shared/doorLink.ts), so nothing is
 -- stored here for it and an edited event date moves the limit with it.
 
-create table public.event_door_links (
+-- This migration takes short locks on guestlist_entries (new column, foreign
+-- key, index, trigger). If another transaction holds that table, wait at most
+-- 5 seconds and then fail, so ticket sales are never queued behind this file.
+-- A failed run changes nothing that a second run cannot repeat: every
+-- statement below can run again.
+set lock_timeout = '5s';
+
+create table if not exists public.event_door_links (
   id uuid primary key default gen_random_uuid(),
   event_id uuid not null references public.events(id) on delete cascade,
   -- What the host calls it, for example "Front door - Sam".
@@ -24,7 +31,7 @@ create table public.event_door_links (
   revoked_at timestamptz,
   last_used_at timestamptz
 );
-create index event_door_links_event_idx on public.event_door_links (event_id);
+create index if not exists event_door_links_event_idx on public.event_door_links (event_id);
 
 -- RLS on and no policy: nothing for anon or authenticated, even if a grant is
 -- added by mistake later. The service role bypasses RLS.
@@ -36,8 +43,8 @@ grant all on public.event_door_links to service_role;
 -- (those keep checked_in_by). The column is in no client column grant and not
 -- in guestlist_entries_view, so clients can neither read nor write it.
 alter table public.guestlist_entries
-  add column checked_in_via_link uuid references public.event_door_links(id) on delete set null;
-create index guestlist_entries_door_link_idx on public.guestlist_entries (checked_in_via_link)
+  add column if not exists checked_in_via_link uuid references public.event_door_links(id) on delete set null;
+create index if not exists guestlist_entries_door_link_idx on public.guestlist_entries (checked_in_via_link)
   where checked_in_via_link is not null;
 
 -- The link stamp belongs to one check-in. When an entry leaves 'checked_in' by
@@ -55,6 +62,7 @@ begin
   return new;
 end $$;
 
+drop trigger if exists guestlist_clear_door_link on public.guestlist_entries;
 create trigger guestlist_clear_door_link
   before update on public.guestlist_entries
   for each row
@@ -72,7 +80,7 @@ create trigger guestlist_clear_door_link
 -- memory. The table is unlogged: a counter that is lost in a crash only means
 -- that minute starts again from zero, and the door path pays no WAL for it.
 -- ---------------------------------------------------------------------------
-create unlogged table public.door_rate_counters (
+create unlogged table if not exists public.door_rate_counters (
   -- Minute number: floor(unix time / 60).
   bucket bigint not null,
   key text not null,
@@ -132,3 +140,5 @@ end $$;
 
 revoke all on function public.door_link_rate_gate(text, text, integer, integer) from public, anon, authenticated;
 grant execute on function public.door_link_rate_gate(text, text, integer, integer) to service_role;
+
+reset lock_timeout;
