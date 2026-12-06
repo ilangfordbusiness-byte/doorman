@@ -121,10 +121,13 @@ supabase/
                      eventTime.ts (event wall-clock helpers in the event's zone)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
   templates/         Branded auth emails (confirmation, recovery, email change);
-                     links go to /auth/confirm on our domain, never *.supabase.co
+                     links go to /auth/confirm on our domain, never *.supabase.co;
+                     they carry the Gmail dark mode treatment in the file
+                     (scripts/treat-auth-templates.mjs), never a color-scheme tag
   config.toml        Local stack config; verify_jwt=false list for machine-invoked functions
 
 scripts/push-auth-templates.mjs   Push supabase/templates to a hosted project
+scripts/treat-auth-templates.mjs  Give supabase/templates the Gmail dark mode treatment
 
 docs/STANDARDS.md    Coding standards (required reading)
 README.md            Quick start
@@ -210,6 +213,14 @@ The `/scan` page has four plain screens with no camera: the link is incomplete
 (no token, or one that lost characters), does not work (a whole token that is
 not a link), has been turned off (revoked, event over or cancelled, also in
 the middle of scanning), and too many attempts.
+
+Every outgoing email gets the Gmail dark mode treatment in `_shared/gmailDark.ts`
+(called from `withFooter`): Gmail-only gradient pins for the dark backgrounds,
+Gmail-only blend spans around the white main text (`#ffffff`, `#e8e8f0`), and
+mid-tone colours for secondary text in every mail app. Write templates with the
+plain DoorMan colours; do not add a `color-scheme` meta tag (Gmail then draws a
+white card around the email). Event detail rows use `detailRows` with the labels
+in `DETAIL_LABELS` (`_shared/email.ts`), so every email spells them the same.
 
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends

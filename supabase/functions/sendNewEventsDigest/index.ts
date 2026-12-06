@@ -5,7 +5,7 @@
 import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import { uniqueRecipients } from '../_shared/emailRetry.ts';
 import {
-  appOrigin, brandedEmail, detailRows, emailCard, escapeHtml, formatEventDateLong,
+  appOrigin, brandedEmail, DETAIL_LABELS, detailRows, emailCard, escapeHtml, formatEventDateLong,
   formatTimeRange, sendBulkEmails,
 } from '../_shared/email.ts';
 
@@ -86,16 +86,16 @@ function digestBody(events: EventRow[]): string {
         <a href="${url}" style="color:#ffffff;text-decoration:none;">${escapeHtml(event.title)}</a>
       </p>
       ${detailRows([
-        ['📅 Date', formatEventDateLong(event.date)],
-        ['🕐 Time', formatTimeRange(event)],
+        [DETAIL_LABELS.date, formatEventDateLong(event.date)],
+        [DETAIL_LABELS.time, formatTimeRange(event)],
         // Don't broadcast the venue/address of an event whose host chose to
         // hide the location until a guest is approved — digest recipients are
         // not approved guests.
         ...(event.hide_location_until_approved
-          ? [['📍 Location', 'Revealed once the host approves you'] as [string, unknown]]
+          ? [[DETAIL_LABELS.location, 'Revealed once the host approves you'] as [string, unknown]]
           : [
-              ['📍 Venue', event.venue_name] as [string, unknown],
-              ['🗺️ Address', event.address] as [string, unknown],
+              [DETAIL_LABELS.venue, event.venue_name] as [string, unknown],
+              [DETAIL_LABELS.address, event.address] as [string, unknown],
             ]),
       ])}
       <p style="margin:12px 0 0;"><a href="${url}" style="color:#a78bfa;font-weight:600;text-decoration:none;">View event →</a></p>`);
