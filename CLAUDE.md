@@ -25,7 +25,7 @@ DoorMan is an events app for hosts, guests, promoters, and door staff:
 
 Money flows through Stripe Connect. Ticket prices are stored in integer minor
 units (pence). Events are priced in GBP, EUR, USD or AED. The platform fee is
-45p + 6% per paid ticket (2.00 AED + 6% for AED events), either absorbed by
+45p + 2.4% per paid ticket (2.00 AED + 2.4% for AED events), either absorbed by
 the host or passed on to the buyer per event (`fee_mode`).
 
 ## Architecture in one line

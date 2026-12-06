@@ -31,15 +31,15 @@ export function formatMoney(minor, code) {
   return formatMajor((Number(minor) || 0) / 100, code);
 }
 
-// The platform fee as copy: "45p + 6% per ticket", "45¢ + 6% per ticket",
-// "€0.45 + 6% per ticket", "AED 2.00 + 6% per ticket".
+// The platform fee as copy: "45p + 2.4% per ticket", "45¢ + 2.4% per ticket",
+// "€0.45 + 2.4% per ticket", "AED 2.00 + 2.4% per ticket".
 export function feeLabel(code) {
   const c = String(code || "gbp").toLowerCase();
   const fixedMinor = feeFixedMinor(c);
   const fixed = c === "gbp" ? `${fixedMinor}p`
     : c === "usd" ? `${fixedMinor}¢`
     : `${currencySymbol(c)}${(fixedMinor / 100).toFixed(2)}`;
-  return `${fixed} + ${Math.round(FEE_PERCENT * 100)}% per ticket`;
+  return `${fixed} + ${Number((FEE_PERCENT * 100).toFixed(2))}% per ticket`;
 }
 
 const EURO_COUNTRIES = new Set([
