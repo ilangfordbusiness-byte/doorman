@@ -1312,6 +1312,10 @@ const auth = {
     // Stop this phone's pushes for the account first: the delete needs the
     // session that signOut is about to drop.
     await push.unregisterCurrent();
+    // An admin who signs out while acting as another user must not leave the
+    // "acting as" state behind: the next sign-in in this app session would
+    // show the banner, and push registration is skipped while it is set.
+    try { sessionStorage.removeItem("dm_impersonation"); } catch { /* storage unavailable */ }
     await supabase.auth.signOut();
     window.location.assign("/");
   },

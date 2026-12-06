@@ -220,15 +220,22 @@ export async function requestPushPermission() {
   return (await PushNotifications.requestPermissions()).receive;
 }
 
-// Asks iOS for a device token. onToken(hexToken) fires once registration
-// completes (and again if the OS rotates the token). Returns a cleanup that
-// removes both listeners.
-export async function registerPush({ onToken, onError }) {
+// Listens for the answer to requestPushToken(): onToken(hexToken) when iOS
+// gives a device token (also when the OS rotates it), onError(e) when it
+// refuses. Resolves, once both listeners are in place, to a cleanup that
+// removes them. Add the listeners first, then call requestPushToken(), so the
+// answer is never missed.
+export async function listenPushToken({ onToken, onError }) {
   if (!isNative()) return () => {};
   const a = await PushNotifications.addListener("registration", (t) => onToken(t.value));
   const b = await PushNotifications.addListener("registrationError", (e) => onError?.(e));
-  await PushNotifications.register();
   return () => { a.remove(); b.remove(); };
+}
+
+// Asks iOS for the device token. Safe to call again: iOS answers each time.
+export async function requestPushToken() {
+  if (!isNative()) return;
+  await PushNotifications.register();
 }
 
 // cb(url) when the user taps a notification; url is the in-app path the
