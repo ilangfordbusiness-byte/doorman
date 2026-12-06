@@ -34,6 +34,13 @@ export default function PromoterAccountSection({ email }) {
 
   async function load() {
     try {
+      // No email means no promoter rows of one's own. (A missing value would
+      // otherwise be read as "email is null" and match promoters with none.)
+      if (!email) {
+        setPromoters([]);
+        setLoading(false);
+        return;
+      }
       const proms = await api.entities.Promoter.filter({ email });
       const ids = [...new Set(proms.map((p) => p.event_id))];
       const evts = await Promise.all(

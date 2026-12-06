@@ -1066,7 +1066,8 @@ begin
   -- Seed one manager-only row in each analytics table on alice's event, keyed
   -- to a probe email that belongs to nobody in the suite.
   execute 'reset role';
-  insert into public.promoters (event_id, name, commission_percent) values (v_event, 'Analytics Promoter', 10);
+  insert into public.promoters (event_id, name, email, commission_percent)
+    values (v_event, 'Analytics Promoter', 'analytics@promoter.test', 10);
   insert into public.promo_codes (event_id, code) values (v_event, 'ADMIN10');
   insert into public.guestlist_entries (event_id, guest_email, status, source)
     values (v_event, 'analyticsprobe@test.dev', 'requested', 'request');
@@ -1344,8 +1345,8 @@ begin
   begin
     insert into public.events (host_id, title, date, start_time, status)
       values (alice, 'Commission test', '2099-01-01', '20:00', 'published') returning id into v_event;
-    insert into public.promoters (event_id, name, commission_percent, commission_owed_minor)
-      values (v_event, 'Commission Promoter', 10, 100) returning id into v_promoter;
+    insert into public.promoters (event_id, name, email, commission_percent, commission_owed_minor)
+      values (v_event, 'Commission Promoter', 'commission@promoter.test', 10, 100) returning id into v_promoter;
     perform public.record_promoter_sale(v_promoter, 1, 40, -7, 0);
     select commission_owed_minor, tickets_sold, discount_used_count
       into v_owed, v_sold, v_uses from public.promoters where id = v_promoter;
@@ -1477,9 +1478,9 @@ begin
       raise exception 'FAIL: manager could not set or read back events.slug';
     end if;
     insert into public.promoters (event_id, name, commission_percent, link_name)
-      values (v_sl_ev, 'Reframe', 10, 'reframe') returning id, tracking_code into v_sl_p, v_sl_code;
+      values (v_sl_ev, 'Reframe', 0, 'reframe') returning id, tracking_code into v_sl_p, v_sl_code;
     insert into public.promoters (event_id, name, commission_percent)
-      values (v_sl_ev, 'Second', 10) returning id into v_sl_p2;
+      values (v_sl_ev, 'Second', 0) returning id into v_sl_p2;
     update public.promoters set link_name = 'second' where id = v_sl_p2;
     if (select link_name from public.promoters where id = v_sl_p2) is distinct from 'second' then
       raise exception 'FAIL: manager could not update promoters.link_name';
@@ -1526,13 +1527,13 @@ begin
     end;
     begin
       insert into public.promoters (event_id, name, commission_percent, link_name)
-        values (v_sl_ev, 'Copy', 10, 'reframe');
+        values (v_sl_ev, 'Copy', 0, 'reframe');
       raise exception 'FAIL: duplicate promoter link name on insert was accepted';
     exception when unique_violation then null;
     end;
     -- the same link name on a different event is fine
     insert into public.promoters (event_id, name, commission_percent, link_name)
-      values (v_sl_other, 'Reframe', 10, 'reframe');
+      values (v_sl_other, 'Reframe', 0, 'reframe');
     -- a name can be cleared, and many rows may have none
     update public.promoters set link_name = null where id = v_sl_p2;
     update public.events set slug = null where id = v_sl_other;
@@ -1548,7 +1549,7 @@ begin
     update public.promoters set link_name = 'stolen' where id = v_sl_p;
     begin
       insert into public.promoters (event_id, name, commission_percent, link_name)
-        values (v_sl_ev, 'Bob', 10, 'bob');
+        values (v_sl_ev, 'Bob', 0, 'bob');
       raise exception 'FAIL: non-manager inserted a promoter with a link name';
     exception when insufficient_privilege then null;
     end;
@@ -1572,7 +1573,7 @@ begin
     end;
     begin
       insert into public.promoters (event_id, name, commission_percent, link_name)
-        values (v_sl_ev, 'Anon', 10, 'anon');
+        values (v_sl_ev, 'Anon', 0, 'anon');
       raise exception 'FAIL: anon inserted a promoter';
     exception when insufficient_privilege then null;
     end;
@@ -1676,6 +1677,138 @@ begin
       raise exception 'FAIL: long-link click was not counted once';
     end if;
     perform pg_temp.ok('short links: resolver counts no click; the long-link resolver is unchanged');
+
+    -- ---- a promoter with no email must have zero commission ----
+    declare
+      v_np uuid;      -- no email, zero commission
+      v_blank uuid;
+      v_old uuid;     -- a row from before the rule: no email, 10% commission
+      v_old_code text;
+      v_msg text;
+    begin
+      perform pg_temp.impersonate(alice, 'alice@test.dev');
+      -- no email + zero commission is fine, for both commission types
+      insert into public.promoters (event_id, name, commission_type, commission_percent)
+        values (v_sl_ev, 'Name Only', 'percent', 0) returning id into v_np;
+      insert into public.promoters (event_id, name, commission_type, commission_flat_minor)
+        values (v_sl_ev, 'Name Only Flat', 'flat', 0);
+      if (select email from public.promoters where id = v_np) is not null then
+        raise exception 'FAIL: a promoter added with no email should store NULL';
+      end if;
+      -- a blank email counts as no email and is stored as NULL
+      insert into public.promoters (event_id, name, email, commission_percent)
+        values (v_sl_ev, 'Blank Email', '   ', 0) returning id into v_blank;
+      if (select email from public.promoters where id = v_blank) is not null then
+        raise exception 'FAIL: a blank email was not stored as NULL';
+      end if;
+      perform pg_temp.ok('promoter email: no email with zero commission is allowed; blank is stored as NULL');
+
+      -- no email + a commission is refused on insert (percent, flat, blank email)
+      begin
+        insert into public.promoters (event_id, name, commission_type, commission_percent)
+          values (v_sl_ev, 'Paid No Email', 'percent', 10);
+        raise exception 'FAIL: no email + percent commission was accepted';
+      exception when check_violation then
+        get stacked diagnostics v_msg = message_text;
+        if v_msg <> 'Add this promoter''s email before setting a commission.' then
+          raise exception 'FAIL: unexpected message: %', v_msg;
+        end if;
+      end;
+      begin
+        insert into public.promoters (event_id, name, commission_type, commission_flat_minor)
+          values (v_sl_ev, 'Paid No Email', 'flat', 200);
+        raise exception 'FAIL: no email + flat commission was accepted';
+      exception when check_violation then null;
+      end;
+      begin
+        insert into public.promoters (event_id, name, email, commission_percent)
+          values (v_sl_ev, 'Paid Blank Email', '  ', 10);
+        raise exception 'FAIL: blank email + commission was accepted';
+      exception when check_violation then null;
+      end;
+      -- raising the commission later is refused while there is no email
+      begin
+        update public.promoters set commission_percent = 5 where id = v_np;
+        raise exception 'FAIL: commission raised on a promoter with no email';
+      exception when check_violation then null;
+      end;
+      begin
+        update public.promoters set commission_type = 'flat', commission_flat_minor = 100 where id = v_np;
+        raise exception 'FAIL: flat commission set on a promoter with no email';
+      exception when check_violation then null;
+      end;
+      perform pg_temp.ok('promoter email: a commission with no email is refused on insert and on update');
+
+      -- with an email the commission can be set; the email cannot then be removed
+      update public.promoters set email = 'nameonly@promoter.test' where id = v_np;
+      update public.promoters set commission_percent = 5 where id = v_np;
+      begin
+        update public.promoters set email = null where id = v_np;
+        raise exception 'FAIL: email removed from a promoter with a commission';
+      exception when check_violation then null;
+      end;
+      begin
+        update public.promoters set email = '' where id = v_np;
+        raise exception 'FAIL: email blanked on a promoter with a commission';
+      exception when check_violation then null;
+      end;
+      -- email and commission can be cleared together
+      update public.promoters set email = null, commission_percent = 0 where id = v_np;
+      perform pg_temp.ok('promoter email: commission needs the email first, and the email cannot be removed under it');
+
+      -- a row from before the rule keeps working: counters, clicks, status, link name
+      execute 'reset role';
+      alter table public.promoters disable trigger promoters_email_for_commission;
+      insert into public.promoters (event_id, name, commission_percent)
+        values (v_sl_ev, 'Before The Rule', 10) returning id, tracking_code into v_old, v_old_code;
+      alter table public.promoters enable trigger promoters_email_for_commission;
+      perform public.record_promoter_sale(v_old, 1, 2000, 200, 0);
+      perform pg_temp.go_anon();
+      if (public.resolve_promoter_ref(v_sl_ev, v_old_code, true) ->> 'valid')::boolean is not true then
+        raise exception 'FAIL: an older no-email promoter no longer resolves';
+      end if;
+      perform pg_temp.impersonate(alice, 'alice@test.dev');
+      update public.promoters set status = 'disabled' where id = v_old;
+      update public.promoters set status = 'active', link_name = 'before-the-rule',
+                                  discount_type = 'percent', discount_percent = 5 where id = v_old;
+      -- the same values written back are not a change
+      update public.promoters set email = null, commission_percent = 10 where id = v_old;
+      execute 'reset role';
+      if (select (tickets_sold, commission_owed_minor, clicks)::text from public.promoters where id = v_old)
+         <> '(1,200,1)' then
+        raise exception 'FAIL: counters of an older no-email promoter did not update';
+      end if;
+      -- but its commission cannot be changed until it has an email
+      perform pg_temp.impersonate(alice, 'alice@test.dev');
+      begin
+        update public.promoters set commission_percent = 20 where id = v_old;
+        raise exception 'FAIL: commission changed on an older promoter with no email';
+      exception when check_violation then null;
+      end;
+      update public.promoters set email = 'before@promoter.test' where id = v_old;
+      update public.promoters set commission_percent = 20 where id = v_old;
+      perform pg_temp.ok('promoter email: rows from before the rule keep their counters, clicks and edits');
+
+      -- a NULL email never matches a user: the promoter row stays hidden from
+      -- everyone but the event's managers, and a new signup is not linked to it
+      perform pg_temp.impersonate(bob, 'bob@test.dev');
+      if exists (select 1 from public.promoters where event_id = v_sl_ev) and not public.is_admin() then
+        raise exception 'FAIL: a non-manager can read promoters of an event (NULL email matched?)';
+      end if;
+      execute 'reset role';
+      insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                              email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                              created_at, updated_at)
+      values ('00000000-0000-0000-0000-000000000000',
+              'a7a7a7a7-a7a7-47a7-a7a7-a7a7a7a7a7a7', 'authenticated', 'authenticated',
+              'late.signup@promoter.test', '', now(), '{}',
+              json_build_object('full_name', 'Late Signup')::jsonb, now(), now());
+      if exists (select 1 from public.promoters
+                  where event_id = v_sl_ev and email is null and user_id is not null) then
+        raise exception 'FAIL: a signup was linked to a promoter that has no email';
+      end if;
+      perform pg_temp.ok('promoter email: a NULL email matches no user');
+    end;
 
     -- These public events must not reach the later suites (the dashboard suite
     -- checks which event Home suggests). Deleting them also frees the names.

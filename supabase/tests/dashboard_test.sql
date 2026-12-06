@@ -79,9 +79,9 @@ begin
     values (v_event, 'carol@dash.dev', carol, 'pending');
 
   -- promoter with a known tracking code
-  insert into public.promoters (event_id, name, commission_type, commission_percent, tracking_code,
+  insert into public.promoters (event_id, name, email, commission_type, commission_percent, tracking_code,
                                 discount_type, discount_percent, created_by)
-    values (v_event, 'Promo Pete', 'percent', 10, 'pete123', 'percent', 15, alice)
+    values (v_event, 'Promo Pete', 'pete@promoter.test', 'percent', 10, 'pete123', 'percent', 15, alice)
     returning id into v_promoter;
 
   -- pending transfer: bob -> dave

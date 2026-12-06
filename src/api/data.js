@@ -689,6 +689,9 @@ const ENTITIES = {
         "commission_type", "discount_type", "discount_max_uses"]) {
         if (k in obj) out[k] = obj[k];
       }
+      // A promoter may have no email (the database then allows only a zero
+      // commission). Stored lower case; never "" (a blank email is NULL).
+      if ("email" in obj) out.email = String(obj.email ?? "").trim().toLowerCase() || null;
       // Short link name: lower case; "" clears it. Left out of an insert when
       // empty, so adding a promoter never depends on the column.
       if ("link_name" in obj) {
@@ -708,6 +711,9 @@ const ENTITIES = {
       if (isCreate) {
         out.created_by = await uid();
         if (out.email) out.user_id = await resolveUserId(out.email);
+      } else if ("email" in out) {
+        // The email changed: link the row to that account (or to none).
+        out.user_id = await resolveUserId(out.email);
       }
       return out;
     },

@@ -10,6 +10,7 @@ import { useToast } from "@/components/ui/use-toast";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import { getLinkDomain, setLinkDomain as persistLinkDomain, discountLabel, usesRemaining } from "@/lib/promoterRef";
 import { withPreviewVersion } from "@/lib/appUrl";
+import { EMAIL_NEEDED, EMAIL_RE, isEmailNeededError, promoterEmailError } from "@/lib/promoterEmail";
 import { cleanName, linkNameError, isNameTakenError, isNameFormatError, isShortUrl, displayUrl, promoterShareUrl, LINK_NAME_HINT, NAME_TAKEN } from "@/lib/shortLinks";
 
 export default function PromoterPanel() {
@@ -41,6 +42,11 @@ export default function PromoterPanel() {
   const [editLinkName, setEditLinkName] = useState("");
   const [editLinkErr, setEditLinkErr] = useState("");
   const [savingLink, setSavingLink] = useState(false);
+  // A promoter added with no email (zero commission) can be given one later.
+  const [editEmailId, setEditEmailId] = useState(null);
+  const [editEmail, setEditEmail] = useState("");
+  const [editEmailErr, setEditEmailErr] = useState("");
+  const [savingEmail, setSavingEmail] = useState(false);
 
   useEffect(() => { load(); }, [id]);
 
@@ -85,8 +91,12 @@ export default function PromoterPanel() {
       return;
     }
     const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      toast({ title: "Promoter email required", description: "Enter the email they use for their DoorMan account.", variant: "destructive" });
+    // The email is how commission reaches a promoter. With a commission of 0
+    // it may be left empty (the promoter is then for tracking only). A typed
+    // 0 is needed: an empty commission field is not read as 0.
+    const problem = promoterEmailError(cleanEmail, cvalue);
+    if (problem) {
+      toast({ title: problem.title, description: problem.description, variant: "destructive" });
       return;
     }
     setSaving(true);
@@ -95,7 +105,7 @@ export default function PromoterPanel() {
       await api.entities.Promoter.create({
         event_id: id,
         name: name.trim(),
-        email: cleanEmail,
+        email: cleanEmail || null,
         commission_type: ctype,
         commission_value: Number(cvalue),
         tracking_code: code,
@@ -118,7 +128,11 @@ export default function PromoterPanel() {
     } catch (e) {
       const problem = linkSaveError(e);
       if (problem) setLinkNameErr(problem);
-      toast({ title: "Could not add promoter", description: problem || undefined, variant: "destructive" });
+      toast({
+        title: "Could not add promoter",
+        description: problem || (isEmailNeededError(e) ? EMAIL_NEEDED : undefined),
+        variant: "destructive",
+      });
     }
     setSaving(false);
   }
@@ -145,6 +159,24 @@ export default function PromoterPanel() {
     toast({ title: "Discount updated" });
     setEditDiscountId(null);
     load();
+  }
+
+  async function saveEmail(p) {
+    const clean = editEmail.trim().toLowerCase();
+    if (!clean || !EMAIL_RE.test(clean)) {
+      setEditEmailErr("Enter a valid email address.");
+      return;
+    }
+    setSavingEmail(true);
+    try {
+      await api.entities.Promoter.update(p.id, { email: clean });
+      toast({ title: "Email saved" });
+      setEditEmailId(null);
+      load();
+    } catch {
+      setEditEmailErr("Couldn't save. Please try again.");
+    }
+    setSavingEmail(false);
   }
 
   function startEditLink(p) {
@@ -253,7 +285,10 @@ export default function PromoterPanel() {
       <div className="bg-card rounded-2xl border border-border p-4 mb-5 space-y-3">
         <h3 className="font-heading font-semibold text-sm flex items-center gap-2"><Plus className="w-4 h-4" /> Add Promoter</h3>
         <Input placeholder="Promoter name" value={name} onChange={(e) => setName(e.target.value)} className="h-10" />
-        <Input placeholder="Promoter's account email" value={email} onChange={(e) => setEmail(e.target.value)} className="h-10" />
+        <div>
+          <Input placeholder="Promoter's account email" value={email} onChange={(e) => setEmail(e.target.value)} className="h-10" />
+          <p className="text-[10px] text-muted-foreground mt-1 leading-relaxed">Optional with 0 commission. Needed to pay a commission.</p>
+        </div>
         <div className="flex gap-2">
           <select
             value={ctype}
@@ -328,7 +363,7 @@ export default function PromoterPanel() {
             />
           </div>
         </div>
-        <Button className="w-full h-11 rounded-xl" onClick={addPromoter} disabled={saving || !name.trim() || cvalue === "" || !email.trim()}>
+        <Button className="w-full h-11 rounded-xl" onClick={addPromoter} disabled={saving || !name.trim() || cvalue === ""}>
           {saving ? "Adding..." : "Add Promoter & Generate Link"}
         </Button>
       </div>
@@ -350,6 +385,38 @@ export default function PromoterPanel() {
                   {" · "}
                   <span className={p.status === "active" ? "text-emerald-400" : "text-muted-foreground"}>{p.status}</span>
                 </p>
+                {p.email ? (
+                  <p className="text-[11px] text-muted-foreground truncate" data-testid="promoter-email">{p.email}</p>
+                ) : editEmailId === p.id ? (
+                  <div className="mt-1.5 space-y-1.5">
+                    <Input
+                      type="email"
+                      placeholder="Promoter's account email"
+                      value={editEmail}
+                      onChange={(e) => { setEditEmail(e.target.value); setEditEmailErr(""); }}
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      aria-label={`Email for ${p.name}`}
+                      className={`h-9 ${editEmailErr ? "border-destructive" : ""}`}
+                    />
+                    {editEmailErr && <p className="text-[11px] text-destructive" role="alert">{editEmailErr}</p>}
+                    <div className="flex gap-2">
+                      <Button size="sm" className="h-8 rounded-lg flex-1" onClick={() => saveEmail(p)} disabled={savingEmail}>Save email</Button>
+                      <Button size="sm" variant="outline" className="h-8 rounded-lg" onClick={() => setEditEmailId(null)}>Cancel</Button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground" data-testid="promoter-email">
+                    No account linked
+                    {" · "}
+                    <button
+                      onClick={() => { setEditEmailId(p.id); setEditEmail(""); setEditEmailErr(""); }}
+                      className="underline hover:text-foreground"
+                    >
+                      Add email
+                    </button>
+                  </p>
+                )}
               </div>
               <div className="flex gap-1 flex-shrink-0">
                 <button onClick={() => toggleStatus(p)} className="text-muted-foreground hover:text-foreground p-1" title="Enable/Disable">
