@@ -87,17 +87,35 @@ async function importSigningKey(): Promise<CryptoKey> {
   return signingKey;
 }
 
-async function providerToken(force = false): Promise<string> {
-  if (!force && cachedJwt && Date.now() - cachedAt < TOKEN_TTL_MS) return cachedJwt;
+// One token for the whole isolate. A fan-out starts up to CONCURRENCY sends at
+// once; without the shared promise each of them signed its own token (ECDSA
+// signatures differ every time), and Apple answers a burst of different
+// tokens with 429 TooManyProviderTokenUpdates for nearly every device.
+let pendingJwt: Promise<string> | null = null;
+
+async function mintToken(): Promise<string> {
   const key = await importSigningKey();
   const header = b64url(JSON.stringify({ alg: 'ES256', kid: env('APNS_KEY_ID') }));
   const claims = b64url(JSON.stringify({ iss: env('APNS_TEAM_ID'), iat: Math.floor(Date.now() / 1000) }));
   const sig = await crypto.subtle.sign(
     { name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(`${header}.${claims}`),
   );
-  cachedJwt = `${header}.${claims}.${b64url(new Uint8Array(sig))}`;
-  cachedAt = Date.now();
-  return cachedJwt;
+  return `${header}.${claims}.${b64url(new Uint8Array(sig))}`;
+}
+
+// `stale` is the token a caller was refused with. A refresh happens only if
+// that is still the cached token, so ten refused sends make one new token.
+async function providerToken(stale = ''): Promise<string> {
+  const fresh = cachedJwt && Date.now() - cachedAt < TOKEN_TTL_MS;
+  if (fresh && cachedJwt !== stale) return cachedJwt;
+  if (!pendingJwt) {
+    pendingJwt = mintToken().then((jwt) => {
+      cachedJwt = jwt;
+      cachedAt = Date.now();
+      return jwt;
+    }).finally(() => { pendingJwt = null; });
+  }
+  return pendingJwt;
 }
 
 // --- Single device -------------------------------------------------------------
@@ -119,9 +137,11 @@ function payloadFor(msg: PushMessage) {
 export async function sendToDevice(
   token: string, msg: PushMessage,
 ): Promise<{ status: number; reason?: string; apnsId?: string }> {
-  const attempt = async (force: boolean) => {
+  let used = '';
+  const attempt = async (refresh: boolean) => {
+    used = await providerToken(refresh ? used : '');
     const headers: Record<string, string> = {
-      authorization: `bearer ${await providerToken(force)}`,
+      authorization: `bearer ${used}`,
       'apns-topic': env('APNS_BUNDLE_ID') || 'com.thedoorman.app',
       'apns-push-type': 'alert',
       'apns-priority': '10',
