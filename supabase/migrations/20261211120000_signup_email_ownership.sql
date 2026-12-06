@@ -458,3 +458,5 @@ $$;
 
 revoke all on function public.email_change_is_mine(text) from public, anon;
 grant execute on function public.email_change_is_mine(text) to authenticated;
+
+reset lock_timeout;

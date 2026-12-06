@@ -21,6 +21,8 @@ DoorMan is an events app for hosts, guests, promoters, and door staff:
   QR guest pass, transfer tickets, chat in the event, and see who is going.
 - **Promoters** get a referral code per event and earn commissions on sales.
 - **Door staff** scan QR passes with the doorman scanner to check guests in.
+  A host can also give someone a **scanner link** for one event: it opens the
+  scanner in a phone browser with no account.
 - **Admins** (super-admin only) manage users and events and can impersonate.
 
 Money flows through Stripe Connect. Ticket prices are stored in integer minor
@@ -83,6 +85,9 @@ src/
                      /e/<slug>[/<promoter name>] when the names are set, else the long
                      /event/<id>[?ref=<code>] link; also name validation and the
                      short-to-long redirect target. No imports (unit-tested as is).
+    doorLinkCapture.js  First import of main.jsx, imports nothing: moves a door
+                     scanner link's token from the URL fragment (/scan#token) to
+                     localStorage before any other module can read the URL
   utils/index.ts     createPageUrl helper
   App.jsx            Router, auth gate, lazy-loaded routes
   main.jsx           Entry point
@@ -106,14 +111,24 @@ supabase/
                      connect.ts (payout-account resolution),
                      meta.ts (Meta Conversions API for organiser ad tracking),
                      owner.ts (ownsEntry/sameEmail: "is this my ticket" checks
-                     by user id or email ignoring case; never phone)
+                     by user id or email ignoring case; never phone),
+                     doorLink.ts (door scanner links: token format, the rule for
+                     when a link works, resolveDoorLink; used by doorLinks and
+                     validateQR),
+                     doorRate.ts (rate limit for requests that come with a
+                     scanner link: the two limits and the one SQL call that
+                     counts; signed-in callers never go through it),
+                     eventTime.ts (event wall-clock helpers in the event's zone)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
   templates/         Branded auth emails (confirmation, recovery, email change);
                      links go to /confirm-email (sign-up, email change) or
-                     /auth/confirm (recovery) on our domain, never *.supabase.co
+                     /auth/confirm (recovery) on our domain, never *.supabase.co;
+                     they carry the Gmail dark mode treatment in the file
+                     (scripts/treat-auth-templates.mjs), never a color-scheme tag
   config.toml        Local stack config; verify_jwt=false list for machine-invoked functions
 
 scripts/push-auth-templates.mjs   Push supabase/templates to a hosted project
+scripts/treat-auth-templates.mjs  Give supabase/templates the Gmail dark mode treatment
 
 docs/STANDARDS.md    Coding standards (required reading)
 README.md            Quick start
@@ -138,6 +153,7 @@ dev.sh               One-command local stack
 | `/invite/:code` | InvitePage | invitee |
 | `/pass/:id` | GuestPass (QR) | guest |
 | `/scanner` | DoormanScanner | host, co-host, staff |
+| `/scan` | DoorLinkScanner (DoormanScanner in link mode: scan and check in for one event, nothing else; the token is in the URL fragment only, `/scan#<token>`) | anyone who holds a door scanner link; no session needed |
 | `/business/*` | Business account pages | business owners and team members |
 | `/business/:id/invite` | BusinessInvite (accept/decline a team invite) | invitee |
 | `/admin` | Admin | super-admin |
@@ -149,7 +165,11 @@ dev.sh               One-command local stack
 Money and side effects live here: `createTicketCheckout`, `ticketWebhook`
 (Stripe, exactly-once fulfilment), `refundTicket`, `stripeConnect`,
 `payPromoterCommissions`, ticket transfers (`initiateTicketTransfer`,
-`acceptTicketTransfer`), `validateQR` (door check-in), `sendTicketEmail`,
+`acceptTicketTransfer`), `validateQR` (door check-in; a caller is a signed-in
+staff member, or a door scanner link in the `x-door-link` header), `doorLinks`
+(door scanner links: `create` / `list` / `revoke` for the event's managers,
+`info` for the link holder; `info` and link scans are rate limited and answer
+HTTP 429 over the limit), `sendTicketEmail`,
 notifications (`notifyEventCreated`, `notifyEventUpdate`, `notifyChatMessage`,
 `sendEventReminders`, `sendNewEventsDigest` weekly on Thursdays),
 `announcePush` (one-off push to every device, run by hand; dry run unless
@@ -174,6 +194,35 @@ link is its authentication, so it works for guests with no account.
 its GET is a short-lived HMAC-signed link, because iOS Safari only adds a pass
 from a real HTTPS navigation, which carries no Authorization header.
 
+Door scanner links (`event_door_links`, service-role only): the token in
+`/scan#<token>` is the permission, so there is no account, no anonymous sign-in
+and no profile. A link is for one event, can be revoked, and stops 12 hours
+after the event ends (`_shared/doorLink.ts`). In `validateQR` a request with the
+`x-door-link` header is judged by the link alone (a session on the same request
+is ignored): passes of that event only, no name-based check-in, no guest email,
+and it can undo only its own check-ins. Such a check-in sets
+`guestlist_entries.checked_in_via_link` and leaves `checked_in_by` null.
+`doorLinks` and `validateQR` keep `verify_jwt = true`: signed out, supabase-js
+sends the anon key as the bearer, which the gateway accepts. `/scan` is not in
+the universal-link list on purpose, so the link always opens in the browser.
+Requests that come with a link are rate limited (`_shared/doorRate.ts`, SQL
+function `door_link_rate_gate`, table `door_rate_counters`): 300 a minute for
+one link, and 20 a minute for one address that sends tokens that are not a
+link's token. Over the limit the answer is HTTP 429 with `rate_limited: true`.
+A wrong token never blocks a right one, and signed-in staff are not counted.
+The `/scan` page has four plain screens with no camera: the link is incomplete
+(no token, or one that lost characters), does not work (a whole token that is
+not a link), has been turned off (revoked, event over or cancelled, also in
+the middle of scanning), and too many attempts.
+
+Every outgoing email gets the Gmail dark mode treatment in `_shared/gmailDark.ts`
+(called from `withFooter`): Gmail-only gradient pins for the dark backgrounds,
+Gmail-only blend spans around the white main text (`#ffffff`, `#e8e8f0`), and
+mid-tone colours for secondary text in every mail app. Write templates with the
+plain DoorMan colours; do not add a `color-scheme` meta tag (Gmail then draws a
+white card around the email). Event detail rows use `detailRows` with the labels
+in `DETAIL_LABELS` (`_shared/email.ts`), so every email spells them the same.
+
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends
 (event updates, reminders, chat, digests), skips addresses in
@@ -197,6 +246,33 @@ npm run build       # production build
 Requires Docker and the Supabase CLI. Local sign-in uses the dev password form
 with `demo@doorman.dev` / `demopass123` (created by `dev.sh`). Local emails land
 in Mailpit at http://127.0.0.1:54324.
+
+### Supabase CLI and production migrations
+
+- **CI uses Supabase CLI 3.5.0**, set one time as `SUPABASE_CLI_VERSION` in
+  `.github/workflows/ci.yml`. Use the same version on your machine
+  (`supabase --version`; `brew upgrade supabase/tap/supabase`). The CLI version
+  sets the Postgres image and the default table privileges of `anon`, so a
+  different local version can pass a SQL test that fails in CI, or the reverse.
+- To change the version: get the release number from
+  `gh api repos/supabase/cli/releases/latest --jq .tag_name`, set
+  `SUPABASE_CLI_VERSION` (no `v`), update this section, and upgrade your local
+  CLI to the same version in the same PR. Never go back to `latest`.
+- SQL tests assert on results (the rows a role gets, `has_table_privilege`),
+  not on whether a statement raises a privilege error. A new table's migration
+  starts with `revoke all on <table> from anon, authenticated` and then grants
+  only what is necessary, as the door-list and push-device migrations do.
+- **Two things can apply migrations to production.** The CI `migrate` job
+  (`supabase db push`, after the tests pass), and the Supabase GitHub
+  integration (the "Supabase Preview" check; production branch `main`), which
+  applies them about 30 seconds after each push to `main` and does not wait
+  for the tests. Thus a red CI run does not mean a migration is not in
+  production. Until the integration is switched off in the Supabase dashboard
+  (Project Settings > Integrations > GitHub), treat a merge to `main` as an
+  immediate production migration.
+- If `app` or `db` fails on `main`, the `migrate` job fails with a summary of
+  the migration files it did not apply. Use "Re-run failed jobs" for a
+  failure that is not a real test failure; `migrate` then runs after the checks.
 
 ### Rules of thumb (details in the standards)
 
@@ -223,6 +299,15 @@ in Mailpit at http://127.0.0.1:54324.
   through a path that skips those triggers.
 - **Phones are normalized** through `src/lib/phone.js` at the data-layer choke
   points. Matching elsewhere is exact string equality, so never bypass it.
+- **A phone number never grants door-staff access.** `profiles.phone` is not
+  verified (anyone can type any number). A door-staff row belongs to an
+  account by user id or by email, never because two phone numbers are equal;
+  `event_staff.phone` is a contact number. Door staff need an email (or the
+  staff code). Do not add a phone match to any RLS policy, RPC, trigger or
+  edge function. Known and accepted for now: an unclaimed *guest* entry added
+  by phone is still linked to the account that sets that number
+  (`link_rows_by_phone`), and the guest hub lists invites by phone. The
+  proper fix is verified phone numbers, which is deferred.
 - **Event and promoter links come from `src/lib/shortLinks.js`.** A promoter
   link is `/event/<id>?ref=<tracking_code>` (always valid) or, when the host set
   `events.slug` and `promoters.link_name`, `/e/<slug>/<link_name>`. The short
@@ -239,7 +324,8 @@ in Mailpit at http://127.0.0.1:54324.
 - Conventional-commit titles scoped by feature area, for example
   `feat(tickets): ...`, `fix(whos-going): ...`. Open a PR for every change.
 - Migrations and the code that uses them ship in the same PR. The CI `migrate`
-  job applies them to production after merge to `main`; edge functions are
+  job applies them to production after merge to `main` (see "Supabase CLI and
+  production migrations" above for the second path); edge functions are
   still deployed by hand.
 - UI changes get a real browser pass before merging. Passing the API layer does
   not prove buttons are wired to it.

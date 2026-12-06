@@ -25,7 +25,7 @@ export default function PhonePrompt({ onSaved }) {
         <p className="text-sm font-semibold text-amber-400">Add your phone number</p>
       </div>
       <p className="text-xs text-muted-foreground mb-3">
-        Hosts can invite or add you as staff using your phone number.
+        Hosts can invite you to events using your phone number.
       </p>
       <div className="flex gap-2">
         <PhoneInput

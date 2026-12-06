@@ -420,37 +420,178 @@ begin
   execute 'reset role';
   delete from public.events where id = v_id;
 
-  -- ---- staff added by phone: access + backlink ----
-  perform pg_temp.impersonate(alice, 'alice@test.dev');
-  insert into public.event_staff (event_id, phone, name, role, created_by)
-    values (v_event, public.normalize_phone('07700 900999'), 'Phone Doorman A', 'doorman', alice);
+  -- ---- a phone number never grants door-staff access (20261210120000) ----
+  -- profiles.phone is not verified. An account that sets a doorman's number
+  -- must get nothing: no link, no staff access, no roster, no guestlist.
+  declare
+    v_num text := '+447700900999';
+    v_ph_staff uuid;     -- door-staff row with only a phone, no account
+    v_ph_guest uuid;     -- guest entry with only a phone, no account
+    v_ph_claimed uuid;   -- guest entry bob owns, which also has that phone
+    v_new_staff uuid := '99999999-0000-4000-8000-000000000001';
+    v_new_guest uuid := '99999999-0000-4000-8000-000000000002';
+    v_em_guest uuid;
+    v_rows int;
+    v_qr text;
+  begin
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    insert into public.event_staff (event_id, phone, name, role, created_by)
+      values (v_event, public.normalize_phone('07700 900999'), 'Phone Doorman A', 'doorman', alice)
+      returning id into v_ph_staff;
+    insert into public.guestlist_entries (event_id, guest_email, guest_phone, guest_name, status, source, created_by)
+      values (v_event, '', v_num, 'Phone Guest', 'invited', 'manual', alice)
+      returning id into v_ph_guest;
+    execute 'reset role';
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, guest_phone, guest_name, status, source, created_by)
+      values (v_event, bob, 'bob@test.dev', v_num, 'Bob Claimed', 'approved', 'manual', alice)
+      returning id into v_ph_claimed;
 
-  -- dave has no profile phone yet: the row must be invisible to him
-  perform pg_temp.impersonate(dave, 'dave@test.dev');
-  select count(*) into v_count from public.event_staff where event_id = v_event;
-  if v_count <> 0 then raise exception 'FAIL: phone staff row leaked pre-phone, saw %', v_count; end if;
-  perform pg_temp.ok('phone-added staff row hidden until the phone is claimed');
+    -- dave writes that number on his own profile, through RLS, as the app does
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    update public.profiles set phone = public.normalize_phone('07700900999') where id = dave;
+    get diagnostics v_rows = row_count;
+    if v_rows <> 1 then
+      raise exception 'FAIL: test setup: dave could not set his own phone (rows %)', v_rows;
+    end if;
 
-  -- setting dave's phone back-links the pre-existing row (trigger)
-  execute 'reset role';
-  update public.profiles set phone = public.normalize_phone('07700900999') where id = dave;
-  if (select user_id from public.event_staff
-      where event_id = v_event and phone = '+447700900999') is distinct from dave then
-    raise exception 'FAIL: phone staff row not back-linked to dave';
-  end if;
-  perform pg_temp.ok('profile phone write back-links pre-signup staff rows');
+    execute 'reset role';
+    if (select user_id from public.event_staff where id = v_ph_staff) is not null then
+      raise exception 'FAIL: a profile phone linked an unclaimed door-staff row';
+    end if;
+    perform pg_temp.ok('setting a phone on a profile links no door-staff row');
 
-  -- a phone-only row added AFTER the claim stays user_id-less: the policy's
-  -- phone arm alone must make it (and staff access) work
-  perform pg_temp.impersonate(alice, 'alice@test.dev');
-  insert into public.event_staff (event_id, phone, name, role, created_by)
-    values (v_event, '+447700900999', 'Phone Doorman B', 'doorman', alice);
-  perform pg_temp.impersonate(dave, 'dave@test.dev');
-  select count(*) into v_count from public.event_staff where event_id = v_event;
-  if v_count <> 2 then raise exception 'FAIL: dave should see both staff rows, saw %', v_count; end if;
-  select count(*) into v_count from public.guestlist_entries where event_id = v_event;
-  if v_count < 3 then raise exception 'FAIL: phone doorman cannot see guestlist, saw %', v_count; end if;
-  perform pg_temp.ok('staff matched by phone sees roster rows and the guestlist');
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if public.is_event_staff(v_event) then
+      raise exception 'FAIL: phone match made dave event staff';
+    end if;
+    if v_event in (select public.my_staff_event_ids()) then
+      raise exception 'FAIL: phone match put the event in dave''s staff set';
+    end if;
+    select count(*) into v_rows from public.event_staff where event_id = v_event;
+    if v_rows <> 0 then raise exception 'FAIL: dave reads % door-staff rows by phone', v_rows; end if;
+    -- he reads his own entries (by account or email) and nobody else's
+    select count(*) into v_rows from public.guestlist_entries
+      where event_id = v_event and guest_user_id is distinct from dave and guest_email <> 'dave@test.dev';
+    if v_rows <> 0 then raise exception 'FAIL: dave reads % other guests in the table', v_rows; end if;
+    select count(*) into v_rows from public.guestlist_entries_view
+      where event_id = v_event and guest_user_id is distinct from dave and guest_email <> 'dave@test.dev';
+    if v_rows <> 0 then raise exception 'FAIL: dave reads % other guests in the view', v_rows; end if;
+    perform pg_temp.ok('same phone as a door-staff row: not staff, no roster, no guestlist');
+
+    -- no staff check or staff policy reads the caller's phone, and the
+    -- linking function does not write event_staff
+    if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'event_staff'
+               and (qual ilike '%phone%' or with_check ilike '%phone%'))
+       or exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                  where n.nspname = 'public'
+                    and ((p.proname in ('is_event_staff', 'my_staff_event_ids', 'is_event_manager')
+                          and p.prosrc ilike '%phone%')
+                         or (p.proname = 'link_rows_by_phone' and p.prosrc ilike '%event_staff%'))) then
+      raise exception 'FAIL: a staff check, staff policy or the phone link still uses a phone for staff';
+    end if;
+    perform pg_temp.ok('no staff check or staff policy uses a phone; the phone link does not write staff rows');
+
+    -- KNOWN AND ACCEPTED FOR NOW (owner decision, 2026-12): guest entries
+    -- are still linked by an UNVERIFIED phone. Hosts add guests by phone, so
+    -- an unclaimed entry goes to the account that sets the same number. This
+    -- test documents that behaviour on purpose. When phone numbers are
+    -- verified, change it to assert that an unverified number links nothing.
+    execute 'reset role';
+    if (select guest_user_id from public.guestlist_entries where id = v_ph_guest) is distinct from dave then
+      raise exception 'FAIL: unclaimed phone-only guest entry was not linked by phone (behaviour changed: see the note above)';
+    end if;
+    if (select guest_user_id from public.guestlist_entries where id = v_ph_claimed) is distinct from bob then
+      raise exception 'FAIL: a profile phone changed the owner of a claimed guest entry';
+    end if;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    -- (the guest hub listing by phone is asserted in dashboard_test.sql)
+    if public.my_qr_payload(v_ph_guest) is null then
+      raise exception 'FAIL: guest linked by phone has no pass';
+    end if;
+    -- a claimed entry is never taken over by phone
+    v_qr := null;
+    begin
+      v_qr := public.my_qr_payload(v_ph_claimed);
+    exception when others then v_qr := null;
+    end;
+    if v_qr is not null then raise exception 'FAIL: dave got the QR payload of a claimed entry by phone'; end if;
+    update public.guestlist_entries set guest_user_id = dave where id = v_ph_claimed;
+    get diagnostics v_rows = row_count;
+    execute 'reset role';
+    if v_rows <> 0 or (select guest_user_id from public.guestlist_entries where id = v_ph_claimed) is distinct from bob then
+      raise exception 'FAIL: dave took a claimed guest entry by phone';
+    end if;
+    perform pg_temp.ok('KNOWN, ACCEPTED FOR NOW: guest phone linking is still unverified (an unclaimed guest entry goes to the account that sets its number); a claimed entry is not taken');
+
+    -- email is what links staff: rows added by email before the account
+    -- exists are linked at sign-up, and work
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    insert into public.event_staff (event_id, email, phone, name, role, created_by)
+      values (v_event, 'newdoor@test.dev', '+447700900555', 'New Door', 'doorman', alice);
+    insert into public.guestlist_entries (event_id, guest_email, guest_phone, guest_name, status, source, created_by)
+      values (v_event, 'newguest@test.dev', '+447700900556', 'New Guest', 'invited', 'manual', alice)
+      returning id into v_em_guest;
+    execute 'reset role';
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                            email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                            created_at, updated_at)
+    values ('00000000-0000-0000-0000-000000000000', v_new_staff, 'authenticated', 'authenticated',
+            'newdoor@test.dev', '', now(), '{}', '{"full_name":"New Door"}', now(), now()),
+           ('00000000-0000-0000-0000-000000000000', v_new_guest, 'authenticated', 'authenticated',
+            'newguest@test.dev', '', now(), '{}', '{"full_name":"New Guest"}', now(), now());
+    if (select user_id from public.event_staff where event_id = v_event and email = 'newdoor@test.dev')
+         is distinct from v_new_staff
+       or (select guest_user_id from public.guestlist_entries where id = v_em_guest)
+         is distinct from v_new_guest then
+      raise exception 'FAIL: sign-up did not link the staff row and guest entry by email';
+    end if;
+    perform pg_temp.impersonate(v_new_staff, 'newdoor@test.dev');
+    select count(*) into v_rows from public.guestlist_entries_view where event_id = v_event;
+    if not public.is_event_staff(v_event)
+       or v_event not in (select public.my_staff_event_ids())
+       or v_rows <> (select count(*) from public.guestlist_entries where event_id = v_event)
+       or v_rows < 3 then
+      raise exception 'FAIL: staff linked by email cannot run the door (view rows %)', v_rows;
+    end if;
+    perform pg_temp.impersonate(v_new_guest, 'newguest@test.dev');
+    if public.my_qr_payload(v_em_guest) is null
+       or not jsonb_path_exists(public.get_guest_dashboard() -> 'inviteEvents',
+            '$[*] ? (@.entryId == $a)', jsonb_build_object('a', v_em_guest)) then
+      raise exception 'FAIL: guest linked by email has no pass or no invite';
+    end if;
+    if public.is_event_staff(v_event) then raise exception 'FAIL: a guest became staff'; end if;
+    perform pg_temp.ok('sign-up links staff and guest rows by email, and both work');
+
+    -- staff by email with no linked account yet (JWT email match) still works
+    execute 'reset role';
+    update public.event_staff set user_id = null where event_id = v_event and email = 'newdoor@test.dev';
+    perform pg_temp.impersonate(v_new_staff, 'newdoor@test.dev');
+    if not public.is_event_staff(v_event) or v_event not in (select public.my_staff_event_ids()) then
+      raise exception 'FAIL: staff matched by email only lost access';
+    end if;
+    select count(*) into v_rows from public.event_staff where event_id = v_event and email = 'newdoor@test.dev';
+    if v_rows <> 1 then raise exception 'FAIL: email staff cannot read their own roster row'; end if;
+
+    -- a staff row that is already linked to an account keeps working, with or
+    -- without an email on it (rows linked before this change)
+    execute 'reset role';
+    update public.event_staff set user_id = dave where id = v_ph_staff;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    select count(*) into v_rows from public.guestlist_entries_view where event_id = v_event;
+    if not public.is_event_staff(v_event)
+       or v_event not in (select public.my_staff_event_ids())
+       or v_rows <> (select count(*) from public.guestlist_entries where event_id = v_event)
+       or v_rows < 3 then
+      raise exception 'FAIL: linked door staff lost access (view rows %)', v_rows;
+    end if;
+    select count(*) into v_rows from public.event_staff where event_id = v_event;
+    if v_rows <> 1 then raise exception 'FAIL: linked staff should read only their own roster row, saw %', v_rows; end if;
+    -- the host still reads all of it
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    select count(*) into v_rows from public.event_staff where event_id = v_event;
+    if v_rows < 2 then raise exception 'FAIL: host lost the staff roster, saw %', v_rows; end if;
+    perform pg_temp.ok('email-matched and already-linked door staff keep access; host keeps the roster');
+  end;
 
   -- ---- admin ----
   execute 'reset role';
@@ -2071,6 +2212,76 @@ begin
       perform pg_temp.ok('promoter email: a NULL email matches no user');
     end;
 
+    -- ---- anon has no privilege on promoters, payouts, admin_audit_log ----
+    -- The assertions are on results (what anon holds, what anon gets back),
+    -- so they are the same for every platform default.
+    declare
+      v_tbl text;
+      v_priv text;
+      v_seen bigint;
+      v_payout uuid;
+      v_ref jsonb;
+    begin
+      execute 'reset role';
+      insert into public.payouts (user_id, role, amount_minor)
+        values (alice, 'host', 1000) returning id into v_payout;
+      foreach v_tbl in array array['promoters', 'payouts', 'admin_audit_log']
+      loop
+        execute 'reset role';
+        execute format('select count(*) from public.%I', v_tbl) into v_seen;
+        if v_seen = 0 then
+          raise exception 'FAIL: test setup, public.% must have a row', v_tbl;
+        end if;
+        foreach v_priv in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+                                      'TRUNCATE', 'REFERENCES', 'TRIGGER']
+        loop
+          if has_table_privilege('anon', 'public.' || v_tbl, v_priv) then
+            raise exception 'FAIL: anon holds % on public.%', v_priv, v_tbl;
+          end if;
+        end loop;
+        if has_any_column_privilege('anon', 'public.' || v_tbl, 'SELECT, INSERT, UPDATE, REFERENCES') then
+          raise exception 'FAIL: anon holds a column privilege on public.%', v_tbl;
+        end if;
+        -- what anon gets back: no row
+        perform pg_temp.go_anon();
+        begin
+          execute format('select count(*) from public.%I', v_tbl) into v_seen;
+        exception when insufficient_privilege then
+          v_seen := 0;
+        end;
+        if v_seen <> 0 then
+          raise exception 'FAIL: anon saw % row(s) of public.%', v_seen, v_tbl;
+        end if;
+      end loop;
+      perform pg_temp.ok('anon holds no privilege on promoters, payouts, admin_audit_log and sees no row');
+
+      -- signed-out promoter attribution still works: both resolvers read
+      -- promoters as their owner, not as anon
+      perform pg_temp.go_anon();
+      if (select tracking_code from public.resolve_short_link('white-party', 'reframe'))
+         is distinct from v_sl_code then
+        raise exception 'FAIL: anon resolve_short_link no longer gives the tracking code';
+      end if;
+      v_ref := public.resolve_promoter_ref(v_sl_ev, v_sl_code, false);
+      if (v_ref ->> 'valid')::boolean is not true
+         or v_ref -> 'promoter' ->> 'tracking_code' is distinct from v_sl_code then
+        raise exception 'FAIL: anon resolve_promoter_ref no longer gives the promoter: %', v_ref;
+      end if;
+      execute 'reset role';
+      if (select clicks from public.promoters where id = v_sl_p) <> 1 then
+        raise exception 'FAIL: a resolve without count_click changed the click count';
+      end if;
+      -- a click from a signed-out visitor is still counted
+      perform pg_temp.go_anon();
+      perform public.resolve_promoter_ref(v_sl_ev, v_sl_code, true);
+      execute 'reset role';
+      if (select clicks from public.promoters where id = v_sl_p) <> 2 then
+        raise exception 'FAIL: an anon click was not counted';
+      end if;
+      delete from public.payouts where id = v_payout;
+      perform pg_temp.ok('anon still resolves promoter links and clicks are counted');
+    end;
+
     -- These public events must not reach the later suites (the dashboard suite
     -- checks which event Home suggests). Deleting them also frees the names.
     delete from public.events where id in (v_sl_ev, v_sl_other, v_sl_draft);
@@ -2078,6 +2289,224 @@ begin
       raise exception 'FAIL: a deleted event still resolves by slug';
     end if;
   end;
+  -- event_door_links: service role only. The host of the event, a guest and
+  -- anon can neither read nor write it; the link stamp on a guestlist entry is
+  -- not readable or writable by clients and is cleared when a check-in is undone.
+  declare
+    v_dl_ev uuid; v_dl_link uuid; v_dl_entry uuid; v_dl_stamp uuid; v_dl_n int;
+    v_dl_token text := 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    v_p record;
+  begin
+    execute 'reset role';
+    insert into public.events (host_id, title, date, start_time, status)
+      values (dave, 'Door Links', '2026-12-05', '20:00', 'published') returning id into v_dl_ev;
+    insert into public.event_door_links (event_id, label, token, created_by)
+      values (v_dl_ev, 'Front door', v_dl_token, dave) returning id into v_dl_link;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, source)
+      values (v_dl_ev, bob, 'bob@test.dev', 'Bob', 'approved', 'manual') returning id into v_dl_entry;
+
+    -- dave is the host, bob a guest: neither reads, inserts, updates or deletes
+    for v_p in select * from (values (dave, 'dave@test.dev'), (bob, 'bob@test.dev')) as t(uid, mail) loop
+      perform pg_temp.impersonate(v_p.uid, v_p.mail);
+      begin
+        select count(*) into v_dl_n from public.event_door_links;
+        raise exception 'FAIL: % read event_door_links (% rows)', v_p.mail, v_dl_n;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        insert into public.event_door_links (event_id, label, token)
+          values (v_dl_ev, 'Mine', 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
+        raise exception 'FAIL: % inserted into event_door_links', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        update public.event_door_links set revoked_at = null, label = 'x';
+        raise exception 'FAIL: % updated event_door_links', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        delete from public.event_door_links;
+        raise exception 'FAIL: % deleted from event_door_links', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      -- the link stamp on the guestlist is not in the client column grants
+      begin
+        select count(checked_in_via_link) into v_dl_n from public.guestlist_entries where id = v_dl_entry;
+        raise exception 'FAIL: % read checked_in_via_link', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        update public.guestlist_entries set checked_in_via_link = v_dl_link where id = v_dl_entry;
+        raise exception 'FAIL: % wrote checked_in_via_link', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+    end loop;
+
+    perform pg_temp.go_anon();
+    begin
+      select count(*) into v_dl_n from public.event_door_links;
+      raise exception 'FAIL: anon read event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      insert into public.event_door_links (event_id, label, token)
+        values (v_dl_ev, 'Anon', 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
+      raise exception 'FAIL: anon inserted into event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      update public.event_door_links set revoked_at = null;
+      raise exception 'FAIL: anon updated event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      delete from public.event_door_links;
+      raise exception 'FAIL: anon deleted from event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+
+    -- the view the app reads the guestlist through does not carry the stamp
+    execute 'reset role';
+    select count(*) into v_dl_n from information_schema.columns
+      where table_schema = 'public' and table_name = 'guestlist_entries_view'
+        and column_name = 'checked_in_via_link';
+    if v_dl_n <> 0 then raise exception 'FAIL: guestlist_entries_view exposes checked_in_via_link'; end if;
+
+    -- a short or odd token is refused by the table itself
+    begin
+      insert into public.event_door_links (event_id, label, token) values (v_dl_ev, 'Short', '1234');
+      raise exception 'FAIL: a 4-character token was stored';
+    exception when check_violation then null;
+    end;
+
+    -- link check-in (as the service role does it), then the host undoes it from
+    -- the guestlist: the stamp is cleared with the status
+    update public.guestlist_entries
+      set status = 'checked_in', checked_in_at = now(), checked_in_by = null, checked_in_via_link = v_dl_link
+      where id = v_dl_entry;
+    select checked_in_via_link into v_dl_stamp from public.guestlist_entries where id = v_dl_entry;
+    if v_dl_stamp is distinct from v_dl_link then raise exception 'FAIL: link stamp not stored on check-in'; end if;
+    -- an update that keeps the check-in keeps the stamp
+    update public.guestlist_entries set notes = 'vip' where id = v_dl_entry;
+    select checked_in_via_link into v_dl_stamp from public.guestlist_entries where id = v_dl_entry;
+    if v_dl_stamp is distinct from v_dl_link then raise exception 'FAIL: link stamp lost on an unrelated update'; end if;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    update public.guestlist_entries set status = 'approved', checked_in_at = null where id = v_dl_entry;
+    execute 'reset role';
+    select checked_in_via_link into v_dl_stamp from public.guestlist_entries where id = v_dl_entry;
+    if v_dl_stamp is not null then raise exception 'FAIL: link stamp kept after the check-in was undone'; end if;
+
+    -- ---- rate limit for scanner links: door_link_rate_gate ----
+    declare
+      v_rl_link2 uuid;
+      v_rl_token2 text := 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD';
+      v_rl_unknown text := 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE';
+      v_rl_ans text;
+      v_rl_bucket bigint;
+      i int;
+    begin
+      execute 'reset role';
+      insert into public.event_door_links (event_id, label, token, created_by)
+        values (v_dl_ev, 'Side door', v_rl_token2, dave) returning id into v_rl_link2;
+      delete from public.door_rate_counters;
+
+      -- clients cannot count, read or clear. Whether the call is refused or
+      -- runs into RLS, the result is the same: no counter row from a client.
+      for v_p in select * from (values (dave, 'dave@test.dev'), (bob, 'bob@test.dev')) as t(uid, mail) loop
+        perform pg_temp.impersonate(v_p.uid, v_p.mail);
+        begin
+          perform public.door_link_rate_gate(v_dl_token, '203.0.113.1', 100, 100);
+          raise exception 'FAIL: % called door_link_rate_gate', v_p.mail;
+        exception when insufficient_privilege then null;
+        end;
+        begin
+          select count(*) into v_dl_n from public.door_rate_counters;
+          if v_dl_n <> 0 then raise exception 'FAIL: % read door_rate_counters', v_p.mail; end if;
+        exception when insufficient_privilege then null;
+        end;
+        begin
+          insert into public.door_rate_counters (bucket, key, hits) values (1, 'x', 1);
+          raise exception 'FAIL: % inserted into door_rate_counters', v_p.mail;
+        exception when insufficient_privilege then null;
+        end;
+      end loop;
+      perform pg_temp.go_anon();
+      begin
+        perform public.door_link_rate_gate(v_dl_token, '203.0.113.1', 100, 100);
+        raise exception 'FAIL: anon called door_link_rate_gate';
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        insert into public.door_rate_counters (bucket, key, hits) values (1, 'x', 1);
+        raise exception 'FAIL: anon inserted into door_rate_counters';
+      exception when insufficient_privilege then null;
+      end;
+      execute 'reset role';
+      select count(*) into v_dl_n from public.door_rate_counters;
+      if v_dl_n <> 0 then raise exception 'FAIL: a client left % rate counter rows', v_dl_n; end if;
+      perform pg_temp.ok('door rate limit: clients cannot call the gate or touch the counters');
+
+      -- the counts are for one minute: do not start in the last seconds of one
+      if extract(second from clock_timestamp()) > 50 then perform pg_sleep(11); end if;
+      v_rl_bucket := floor(extract(epoch from clock_timestamp()) / 60);
+
+      -- a known token: 'ok' up to the limit, then 'limited'
+      for i in 1..3 loop
+        v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+        if v_rl_ans <> 'ok' then raise exception 'FAIL: known token, request % of 3 gave %', i, v_rl_ans; end if;
+      end loop;
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: known token over its limit gave %', v_rl_ans; end if;
+      -- from another address the same link is still limited: the count is the link's
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.99', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: the link limit was reset by a new address (%)', v_rl_ans; end if;
+      -- another link has its own count
+      v_rl_ans := public.door_link_rate_gate(v_rl_token2, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: a second link was limited by the first (%)', v_rl_ans; end if;
+
+      -- an unknown token: 'unknown' up to the address limit, then 'limited'
+      for i in 1..2 loop
+        v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+        if v_rl_ans <> 'unknown' then raise exception 'FAIL: unknown token, request % of 2 gave %', i, v_rl_ans; end if;
+      end loop;
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: unknown token over the address limit gave %', v_rl_ans; end if;
+      -- no token at all (a malformed one) counts the same way
+      v_rl_ans := public.door_link_rate_gate(null, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: a null token was not counted with the address (%)', v_rl_ans; end if;
+      -- another address has its own count
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.8', 3, 2);
+      if v_rl_ans <> 'unknown' then raise exception 'FAIL: a second address was limited by the first (%)', v_rl_ans; end if;
+      -- a limited address does not block a working link from that address
+      v_rl_ans := public.door_link_rate_gate(v_rl_token2, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: wrong tokens from an address blocked a good link (%)', v_rl_ans; end if;
+
+      -- one row for each key, in this minute; the address is not stored as written
+      select count(*) into v_dl_n from public.door_rate_counters where bucket = v_rl_bucket;
+      if v_dl_n <> 4 then raise exception 'FAIL: expected 4 counter rows in this minute, found %', v_dl_n; end if;
+      if (select hits from public.door_rate_counters where key = 'l:' || v_dl_link::text) <> 5 then
+        raise exception 'FAIL: the link counter should be at 5';
+      end if;
+      if exists (select 1 from public.door_rate_counters where key like '%203.0.113%') then
+        raise exception 'FAIL: an address is stored as written';
+      end if;
+
+      -- the next minute starts from zero (the rows move back one minute here)
+      update public.door_rate_counters set bucket = bucket - 1;
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: the link was still limited in the next minute (%)', v_rl_ans; end if;
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'unknown' then raise exception 'FAIL: the address was still limited in the next minute (%)', v_rl_ans; end if;
+      delete from public.door_rate_counters;
+      perform pg_temp.ok('door rate limit: counts for each link and for each address with a wrong token, one minute at a time');
+    end;
+
+    -- deleting the event removes its links
+    delete from public.events where id = v_dl_ev;
+    select count(*) into v_dl_n from public.event_door_links where id = v_dl_link;
+    if v_dl_n <> 0 then raise exception 'FAIL: door link outlived its event'; end if;
+  end;
+  perform pg_temp.ok('event_door_links is service-role only; the link stamp is hidden and cleared on undo');
 
   -- ==========================================================================
   -- Email sign-up ownership (20261211120000_signup_email_ownership.sql).

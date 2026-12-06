@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "@/api/data";
 import jsQR from "jsqr";
-import { ArrowLeft, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList } from "lucide-react";
+import { ArrowLeft, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList, Hourglass } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import TicketSalesQR from "@/components/TicketSalesQR";
 import { hapticSuccess, hapticError } from "@/lib/native";
@@ -24,7 +24,11 @@ function scannerEventParam() {
   return eventId ? { event_id: eventId } : {};
 }
 
-export default function DoormanScanner() {
+// `doorLink` is set when the scanner is opened from a door scanner link
+// (/scan, pages/DoorLinkScanner.jsx): { token, eventTitle, label, onDead }.
+// The person has no account then. The token is sent with every scan, and the
+// header shows the event and the link's name in place of Back, List and Sell.
+export default function DoormanScanner({ doorLink = null }) {
   const navigate = useNavigate();
   const location = useLocation();
   const [mode, setMode] = useState("scan");
@@ -48,7 +52,20 @@ export default function DoormanScanner() {
   const processingRef = useRef(false);
   const lastQrData = useRef("");
 
+  // One call for both ways in. A link sends its token and no event id: the
+  // server takes the event from the link.
+  async function validate(body) {
+    if (!doorLink) return api.functions.invoke("validateQR", { ...body, ...scannerEventParam() });
+    const response = await api.doorLinks.scan(doorLink.token, body);
+    // The link was turned off or has ended: the page shows that, not a result.
+    if (response.data?.link_state) doorLink.onDead?.(response.data);
+    return response;
+  }
+
   useEffect(() => {
+    // A link holder cannot read the event (no account); the header text comes
+    // with the link, and List and Sell stay hidden because `event` stays null.
+    if (doorLink) return;
     const params = new URLSearchParams(window.location.search);
     const eid = params.get("event_id");
     if (eid) {
@@ -186,7 +203,7 @@ export default function DoormanScanner() {
     stopEverything();
 
     try {
-      const response = await api.functions.invoke("validateQR", { qr_data: data, ...scannerEventParam() });
+      const response = await validate({ qr_data: data });
       setResult(response.data);
       setMode("result");
       if (response.data?.valid) hapticSuccess(); else hapticError();
@@ -203,17 +220,26 @@ export default function DoormanScanner() {
     if (!lastQrData.current || processing) return;
     setProcessing(true);
     try {
-      const response = await api.functions.invoke("validateQR", {
-        qr_data: lastQrData.current,
-        action: "check_in",
-        ...scannerEventParam(),
-      });
-      setResult(response.data);
-      if (response.data?.valid) hapticSuccess(); else hapticError();
+      const response = await validate({ qr_data: lastQrData.current, action: "check_in" });
+      if (response.data?.rate_limited) {
+        // Keep the valid pass on screen so Check In can be tapped again.
+        setResult((r) => ({ ...r, notice: response.data.error }));
+        hapticError();
+      } else {
+        setResult(response.data);
+        if (response.data?.valid) hapticSuccess(); else hapticError();
+      }
     } catch {
       setResult({ valid: false, error: "Check-in failed" });
     }
     setProcessing(false);
+  }
+
+  // "Too many attempts" (only a scanner link can get it): send the same code again.
+  async function retryScan() {
+    if (!lastQrData.current || processing) return;
+    processingRef.current = false;
+    await handleScannedData(lastQrData.current);
   }
 
   function resetScanner() {
@@ -233,15 +259,24 @@ export default function DoormanScanner() {
     <div className="scanner-screen bg-black text-white flex flex-col">
       {/* Header */}
       <div className="flex items-center gap-3 px-4 pt-4 pb-2 z-10">
-        <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/10" onClick={() => {
-          // Back to where the scanner was opened from (door list, staff hub);
-          // the door list when it was opened directly from a link.
-          if (window.history.state?.idx > 0) navigate(-1);
-          else navigate(event ? `/event/${event.id}/door` : "/");
-        }}>
-          <ArrowLeft className="w-5 h-5" />
-        </Button>
-        <h1 className="font-heading font-bold text-lg">Door Scanner</h1>
+        {!doorLink && (
+          <Button variant="ghost" size="icon" className="rounded-full text-white hover:bg-white/10" onClick={() => {
+            // Back to where the scanner was opened from (door list, staff hub);
+            // the door list when it was opened directly from a link.
+            if (window.history.state?.idx > 0) navigate(-1);
+            else navigate(event ? `/event/${event.id}/door` : "/");
+          }}>
+            <ArrowLeft className="w-5 h-5" />
+          </Button>
+        )}
+        {doorLink ? (
+          <div className="min-w-0 py-0.5">
+            <h1 className="font-heading font-bold text-lg leading-tight truncate">{doorLink.eventTitle}</h1>
+            <p className="text-xs text-zinc-400 truncate">Door scanner · {doorLink.label}</p>
+          </div>
+        ) : (
+          <h1 className="font-heading font-bold text-lg">Door Scanner</h1>
+        )}
         {event && (
           <div className="ml-auto flex items-center gap-1">
             <Button
@@ -319,6 +354,8 @@ export default function DoormanScanner() {
           <div className={`w-full max-w-sm rounded-3xl p-8 text-center border-2 ${
             result.valid
               ? "bg-emerald-500/10 border-emerald-500/30"
+              : result.rate_limited
+              ? "bg-zinc-500/10 border-zinc-500/30"
               : result.already_used
               ? "bg-amber-500/10 border-amber-500/30"
               : "bg-red-500/10 border-red-500/30"
@@ -329,6 +366,13 @@ export default function DoormanScanner() {
                 <h2 className="font-heading font-bold text-2xl text-emerald-400 mb-1">
                   {result.checked_in ? "Checked In!" : "Valid"}
                 </h2>
+              </>
+            ) : result.rate_limited ? (
+              // Not a verdict on the pass: the server asked this scanner to slow down.
+              <>
+                <Hourglass className="w-16 h-16 text-zinc-300 mx-auto mb-4" />
+                <h2 className="font-heading font-bold text-2xl text-zinc-200 mb-1">Wait a moment</h2>
+                <p className="text-sm text-zinc-300 mt-3">{result.error}</p>
               </>
             ) : result.already_used ? (
               <>
@@ -353,7 +397,7 @@ export default function DoormanScanner() {
                 {result.message || result.error}
               </p>
             )}
-            {result.error && !result.already_used && (
+            {result.error && !result.already_used && !result.rate_limited && (
               <p className="text-sm text-red-400 mt-3 bg-red-500/10 rounded-xl px-4 py-2">{result.error}</p>
             )}
             {result.plus_one && (
@@ -362,16 +406,23 @@ export default function DoormanScanner() {
             {result.status && !result.checked_in && (
               <p className="text-xs text-zinc-500 mt-2 uppercase tracking-wider">Status: {result.status}</p>
             )}
+            {result.valid && result.notice && (
+              <p className="text-sm text-zinc-200 mt-3 bg-zinc-500/20 rounded-xl px-4 py-2">{result.notice}</p>
+            )}
           </div>
 
           <div className="w-full max-w-sm mt-6 space-y-3">
-            {result.valid && !result.checked_in && (
+            {/* One main button: Check In for a valid pass, Try again when the
+                server asked a scanner link to slow down. */}
+            {((result.valid && !result.checked_in) || result.rate_limited) && (
               <Button
-                className="w-full h-14 rounded-xl font-bold text-lg bg-emerald-600 hover:bg-emerald-500"
-                onClick={handleCheckInAction}
+                className={`w-full h-14 rounded-xl font-bold text-lg ${result.rate_limited ? "" : "bg-emerald-600 hover:bg-emerald-500"}`}
+                onClick={result.rate_limited ? retryScan : handleCheckInAction}
                 disabled={processing}
               >
-                {processing ? "Checking in..." : "✓ Check In Guest"}
+                {result.rate_limited
+                  ? (processing ? "Checking..." : "Try again")
+                  : (processing ? "Checking in..." : "✓ Check In Guest")}
               </Button>
             )}
             <Button

@@ -84,6 +84,15 @@ with it.
   confirmed by the same browser that sent it; the triggers on `auth.users`
   remove it otherwise. `signup_claims` holds that state and no client role can
   read or write it.
+- **`event_door_links` is service-role only** (no grants, no policies): its
+  `token` is the whole permission to scan an event's tickets. Only the
+  `doorLinks` and `validateQR` edge functions read it. The token travels in
+  the URL fragment (`/scan#<token>`), a POST body and the `x-door-link` header
+  only: never in a path or a query string, which servers log.
+- **Requests that are authorized by a token and not by a session are rate
+  limited in the database** (`door_link_rate_gate`, `door_rate_counters`): an
+  edge function isolate does not live long enough to count. A counter that
+  fails must let the request go on to the real check, never replace it.
 - Because of column grants, **`select('*')` fails on protected tables** — use
   explicit column lists (the compat layer's entity definitions already do).
 - Edge functions that are invoked by machines (webhooks, cron) authenticate via
@@ -91,7 +100,9 @@ with it.
   (`verify_jwt = false` in `supabase/config.toml`).
 - New tables in a migration get **no privileges by default** — grants must be
   explicit (see the baseline grants section of the RLS migration), including
-  `service_role`.
+  `service_role`. Do not rely on that default for `anon`: it changes with the
+  Supabase CLI and platform version. Start a new table's migration with
+  `revoke all on <table> from anon, authenticated`, then grant.
 
 ## Data conventions
 
@@ -104,7 +115,12 @@ with it.
   never recompute it.
 - **People who may not have accounts yet** are referenced by `citext` email
   columns next to nullable `*_user_id` uuids; the `on_auth_user_created` trigger
-  back-links them at signup.
+  back-links them at signup. A phone match never links a door-staff row to an
+  account and never gives staff access: a profile phone is not verified
+  (`20261210120000_staff_no_phone_linking.sql`). Known and accepted for now:
+  unclaimed guest entries added by phone are still linked by phone
+  (`link_rows_by_phone`) until phone numbers are verified. Do not add new
+  phone matches.
 - Legacy field names from the original app live **only** in `src/api/data.js`
   mappers — the database schema uses the new names, pages use the old ones. New features
   should use one name end-to-end and skip the mapping.

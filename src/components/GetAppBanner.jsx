@@ -23,6 +23,7 @@ const DISMISS_MS = DISMISS_DAYS * 24 * 60 * 60 * 1000;
 // checkout, and the pages that auth and email links open.
 const HIDDEN_ON = [
   /^\/scanner(\/|$)/,
+  /^\/scan(\/|$)/, // door scanner link: the person has no account and needs no app
   /^\/pass\//,
   /^\/event\/[^/]+\/checkout(\/|$)/,
   /^\/auth\/confirm(\/|$)/,

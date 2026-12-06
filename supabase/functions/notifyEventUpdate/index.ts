@@ -3,7 +3,7 @@
 // verify_jwt=false — the secret header is the authentication.
 import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import {
-  appOrigin, brandedEmail, detailRows, emailCard, formatEventDateLong, sendBulkEmails,
+  appOrigin, brandedEmail, DETAIL_LABELS, detailRows, emailCard, formatEventDateLong, sendBulkEmails,
 } from '../_shared/email.ts';
 import { timeZoneSuffix } from '../_shared/eventTime.ts';
 import { notifyGuestsPush } from '../_shared/push.ts';
@@ -44,16 +44,16 @@ Deno.serve(async (req) => {
       typeof t === 'string' ? t.slice(0, 5) + timeZoneSuffix(event) : String(t ?? '');
     const rows: [string, unknown][] = [];
     if (changed.includes('title')) rows.push(['✨ Title', event.title]);
-    if (changed.includes('date')) rows.push(['📅 Date', formatEventDateLong(event.date)]);
+    if (changed.includes('date')) rows.push([DETAIL_LABELS.date, formatEventDateLong(event.date)]);
     if (changed.includes('start_time')) rows.push(['🕐 Start time', fmt(event.start_time)]);
     if (changed.includes('end_time')) rows.push(['🕐 End time', fmt(event.end_time)]);
     // Invited (not-yet-approved) guests are notified too, so don't email the
     // venue/address of a hidden-location event; approved guests see it in-app.
-    if (!event.hide_location_until_approved && changed.includes('venue_name')) rows.push(['📍 Venue', event.venue_name]);
-    if (!event.hide_location_until_approved && changed.includes('address')) rows.push(['🗺️ Address', event.address]);
-    if (changed.includes('dress_code')) rows.push(['👔 Dress code', event.dress_code]);
-    if (changed.includes('entry_notes')) rows.push(['📋 Entry notes', event.entry_notes]);
-    if (changed.includes('status')) rows.push(['🔔 Status', event.status]);
+    if (!event.hide_location_until_approved && changed.includes('venue_name')) rows.push([DETAIL_LABELS.venue, event.venue_name]);
+    if (!event.hide_location_until_approved && changed.includes('address')) rows.push([DETAIL_LABELS.address, event.address]);
+    if (changed.includes('dress_code')) rows.push([DETAIL_LABELS.dressCode, event.dress_code]);
+    if (changed.includes('entry_notes')) rows.push([DETAIL_LABELS.entryNotes, event.entry_notes]);
+    if (changed.includes('status')) rows.push([DETAIL_LABELS.status, event.status]);
     const cardBody = rows.length
       ? detailRows(rows)
       : `<p style="margin:0;font-size:14px;color:#e8e8f0;line-height:1.6;">The host has updated event details. Check the event page for more info.</p>`;
