@@ -188,11 +188,18 @@ Deno.serve(async (req) => {
       return json({ valid: true, checked_in: false, unchecked: true, guest_name: entry.guest_name, event_name: event?.title });
     }
 
-    // Single-use: already-scanned tickets can't be reused.
-    if (entry.status === 'checked_in') {
-      const scannedAt = entry.checked_in_at
-        ? new Date(entry.checked_in_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: eventZone(event) })
+    // The answer for a ticket that is already checked in. The last three
+    // fields are for a scanner whose own check-in request got no answer (the
+    // check-in was recorded, the answer was lost): it taps again, gets this,
+    // and must tell its own check-in of a moment ago from a ticket that
+    // somebody else used (src/lib/scanRequest.js). Scanners that do not know
+    // the fields ignore them.
+    // deno-lint-ignore no-explicit-any
+    const alreadyUsed = (row: any) => {
+      const scannedAt = row.checked_in_at
+        ? new Date(row.checked_in_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short', timeZone: eventZone(event) })
         : 'previously';
+      const at = row.checked_in_at ? Date.parse(row.checked_in_at) : NaN;
       return json({
         valid: false,
         already_used: true,
@@ -201,10 +208,20 @@ Deno.serve(async (req) => {
         guest_name: entry.guest_name,
         event_name: event?.title,
         status: 'checked_in',
-        checked_in_at: entry.checked_in_at,
+        checked_in_at: row.checked_in_at,
         checked_in_at_display: scannedAt,
+        entry_id: entry.id,
+        // Made by this same account, or through this same scanner link.
+        checked_in_by_caller: door
+          ? row.checked_in_via_link === door.id
+          : (!!row.checked_in_by && row.checked_in_by === user.id),
+        // Age by this server's clock, so the scanner needs no clock of its own.
+        checked_in_ms_ago: Number.isFinite(at) ? Math.max(0, Date.now() - at) : null,
       });
-    }
+    };
+
+    // Single-use: already-scanned tickets can't be reused.
+    if (entry.status === 'checked_in') return alreadyUsed(entry);
 
     if (!['approved', 'invited'].includes(entry.status)) {
       return json({
@@ -230,6 +247,10 @@ Deno.serve(async (req) => {
         ...(door ? { checked_in_by: null, checked_in_via_link: door.id } : { checked_in_by: user.id }),
       }).eq('id', gid).in('status', ['approved', 'invited']).select('id');
       if (!updated?.length) {
+        // Another request checked it in between the read above and this write.
+        const { data: current } = await svc.from('guestlist_entries')
+          .select('status, checked_in_at, checked_in_by, checked_in_via_link').eq('id', gid).maybeSingle();
+        if (current?.status === 'checked_in') return alreadyUsed(current);
         return json({ valid: false, already_used: true, error: 'This ticket has already been used' });
       }
       return json({
@@ -253,6 +274,9 @@ Deno.serve(async (req) => {
       status: entry.status,
       plus_one: showPlusOne,
       plus_one_name: showPlusOne ? entry.plus_one_name : null,
+      // Lets a scanner match this pass with a later answer about the same
+      // entry (a live pass shows a different code each time).
+      entry_id: entry.id,
     });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : String(error) }, 500);
