@@ -2,7 +2,7 @@
 // Triggered by pg_cron; guarded by AUTOMATION_SECRET. verify_jwt=false.
 import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import {
-  appOrigin, brandedEmail, detailRows, emailCard, formatEventDateLong, formatTimeRange, sendBulkEmails,
+  appOrigin, brandedEmail, DETAIL_LABELS, detailRows, emailCard, formatEventDateLong, formatTimeRange, sendBulkEmails,
 } from '../_shared/email.ts';
 import { daysUntil, eventZone, localDate } from '../_shared/eventTime.ts';
 import { notifyGuestsPush } from '../_shared/push.ts';
@@ -55,19 +55,19 @@ Deno.serve(async (req) => {
           title: event.title,
           subtitle: `${guest.guest_name ? `Hi ${guest.guest_name}, this` : 'This'} event is happening ${label}.`,
           bodyHtml: emailCard('Event Details', detailRows([
-            ['📅 Date', formatEventDateLong(event.date)],
-            ['🕐 Time', formatTimeRange(event)],
+            [DETAIL_LABELS.date, formatEventDateLong(event.date)],
+            [DETAIL_LABELS.time, formatTimeRange(event)],
             // Reminders go to invited guests too, who aren't "approved" for a
             // hidden-location event — so don't put the venue in the email.
             // Approved guests still have it in the app / on their pass.
             ...(event.hide_location_until_approved
-              ? [['📍 Location', 'See the app once you’re approved'] as [string, unknown]]
+              ? [[DETAIL_LABELS.location, 'See the app once you’re approved'] as [string, unknown]]
               : [
-                  ['📍 Venue', event.venue_name] as [string, unknown],
-                  ['🗺️ Address', event.address] as [string, unknown],
+                  [DETAIL_LABELS.venue, event.venue_name] as [string, unknown],
+                  [DETAIL_LABELS.address, event.address] as [string, unknown],
                 ]),
-            ['👔 Dress code', event.dress_code],
-            ['📋 Entry notes', event.entry_notes],
+            [DETAIL_LABELS.dressCode, event.dress_code],
+            [DETAIL_LABELS.entryNotes, event.entry_notes],
           ])),
           buttons: [
             { label: 'Open QR Pass', href: passUrl },

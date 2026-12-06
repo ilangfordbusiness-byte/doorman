@@ -5,7 +5,7 @@
 // must be the event's host (events.host_id).
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
 import {
-  appOrigin, brandedEmail, detailRows, emailCard, escapeHtml, formatEventDateLong,
+  appOrigin, brandedEmail, DETAIL_LABELS, detailRows, emailCard, escapeHtml, formatEventDateLong,
   formatTimeRange, sendEmail,
 } from '../_shared/email.ts';
 import { formatMoney } from '../_shared/tickets.ts';
@@ -59,14 +59,14 @@ Deno.serve(async (req) => {
       `${t.name} — ${t.price_minor > 0 ? formatMoney(t.price_minor, event.currency) : 'Free'}` +
       `${t.quantity > 0 ? ` × ${t.quantity}` : ''}`);
     const detailsCard = emailCard('Event details', detailRows([
-      ['📅 Date', formatEventDateLong(event.date)],
-      ['🕐 Time', formatTimeRange(event)],
-      ['📍 Venue', venue],
-      ['👔 Dress code', event.dress_code],
+      [DETAIL_LABELS.date, formatEventDateLong(event.date)],
+      [DETAIL_LABELS.time, formatTimeRange(event)],
+      [DETAIL_LABELS.venue, venue],
+      [DETAIL_LABELS.dressCode, event.dress_code],
       ['👥 Capacity', event.capacity ? String(event.capacity) : ''],
-      ['🎟️ Tickets', tierLines.length ? tierLines.join('; ') : (event.is_paid ? 'Paid' : 'Free entry')],
+      [DETAIL_LABELS.tickets, tierLines.length ? tierLines.join('; ') : (event.is_paid ? 'Paid' : 'Free entry')],
       ['🏢 Hosted as', business?.business_name ?? ''],
-      ['🔔 Status', published ? 'Published' : 'Draft'],
+      [DETAIL_LABELS.status, published ? 'Published' : 'Draft'],
     ]));
 
     const shareCard = published

@@ -1,4 +1,5 @@
-// Gmail on iPhone, dark mode: pinned backgrounds and mid-tone text.
+// Gmail on iPhone, dark mode: pinned backgrounds, white main text through
+// blend layers, mid-tone secondary text.
 //
 // The problem. The Gmail iPhone app in dark mode changes the lightness of
 // every text colour, background colour and border colour, so our dark email
@@ -11,23 +12,33 @@
 //   1. Backgrounds. Each element with a background colour gets a class, and a
 //      rule repeats that colour as a gradient, which Gmail leaves alone.
 //      A border is drawn by a second gradient under a transparent border.
-//      These rules start with "u + .body", which matches only inside Gmail.
-//   2. Text. Nothing stops Gmail from changing a text colour, so the text
-//      colours are changed, for every mail app, to ones Gmail cannot spoil:
-//      a colour of middle lightness stays about the same when its lightness
-//      is turned over. White and light grey text become one mid grey, labels
-//      a mid violet-grey. The email is duller everywhere; that is the cost.
-//      A purple button keeps its white label (Gmail makes it near-black, and
-//      both read on purple).
-//   3. No blend modes. Pictures and emoji are not touched. The ticket QR's
-//      white surround is pinned white, so the code keeps its quiet zone.
+//   2. Main text (white #ffffff and near-white #e8e8f0: titles, body copy,
+//      the values in detail rows, button labels). The inline colour is not
+//      changed, so every other mail app shows it as designed. Gmail turns it
+//      near-black, so each piece of that text sits in two inline spans,
+//      "screen" outside and "difference" inside (Rémi Parmentier's method,
+//      which is documented for white text): the difference layer turns the
+//      text white again and the screen layer lets the pinned background show.
+//      Emoji and pictures stay outside the spans, because a difference layer
+//      would turn their colours inside out.
+//   3. Secondary text (subtitles, labels, footnotes, links, small print). A
+//      blend layer would turn its hue, so its colour is changed, for every
+//      mail app, to one of middle lightness, which stays about the same when
+//      Gmail turns the lightness over.
+//   4. The ticket QR is a picture and is never touched; its white surround is
+//      pinned white, so the code keeps its quiet zone.
 //
-// A white title is not possible this way: Gmail turns white into near-black.
-// Checked on a real iPhone (Gmail app, dark mode) by the owner.
+// Every rule starts with "u + .body", which matches only inside Gmail (the
+// apps and the web). Where Gmail does not change colours (the web), the same
+// rules leave white text white: white on black through the two layers is
+// white. If Gmail drops the <style> block (it does for a non-Google account
+// in the Gmail app), nothing is pinned or blended: the backgrounds turn white
+// as they did before any fix, the main text turns near-black and the mid-tone
+// text stays mid-tone, all readable on white.
 //
-// If Gmail drops the <style> block (it does for a non-Google account in the
-// Gmail app), the backgrounds turn white as before and the mid grey text
-// still reads on white.
+// Known weak point: if Gmail ever keeps the spans' background but drops
+// mix-blend-mode, the main text shows on bars. Only a real phone can check
+// that; see the PR that added this.
 //
 // The auth emails (supabase/templates) are sent by Supabase Auth and do not
 // pass through email.ts; scripts/treat-auth-templates.mjs stores the same
@@ -40,15 +51,34 @@ const PAGE = '#0a0a12'; // the fill behind an element that has a border but no b
 
 // Text colours of middle lightness (HSL lightness near 50%), which come out
 // about the same after Gmail turns the lightness over.
-const MID = '#7c7c90';        // titles, values, body text (was white / #e8e8f0 / #b0b0c8)
+const MID = '#7c7c90';        // subtitles (was #b0b0c8)
 const MID_LABEL = '#7a6aa6';  // labels, kickers, footnotes, text links (was #7a7a9a and the purples)
 const MID_FAINT = '#6e6e82';  // small print (was #5a5a7a and #3a3a4a, which Gmail would make bright)
 const TEXT: Record<string, string> = {
-  '#ffffff': MID, '#e8e8f0': MID, '#b0b0c8': MID,
+  '#b0b0c8': MID,
   '#7a7a9a': MID_LABEL, '#7c3aed': MID_LABEL, '#a78bfa': MID_LABEL,
   '#5a5a7a': MID_FAINT, '#3a3a4a': MID_FAINT,
 };
-const BUTTON_PURPLE = '#7c3aed';
+// Main text: the colour stays, and Gmail gets the two blend spans around it.
+const MAIN_TEXT = new Set(['#ffffff', '#e8e8f0']);
+// Elements with no closing tag: they never hold text.
+const VOID = new Set(['img', 'br', 'hr', 'meta', 'link', 'input', 'wbr']);
+
+// An emoji with its modifiers and joined parts ("🗺️", "🙌🏽", "👨‍👩‍👧").
+const EMOJI = /(\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic})*)/u;
+const OPEN = '<span class="gbs"><span class="gbd">';
+const CLOSE = '</span></span>';
+
+// Text in the two blend spans; emoji and the white space around the text are
+// left outside. The spans are inline and carry no box styles, so the layout
+// does not move.
+function blendText(text: string): string {
+  return text.split(EMOJI).map((part, i) => {
+    if (i % 2 === 1 || !/\S/.test(part)) return part; // an emoji, or only white space
+    const [, lead, core, trail] = part.match(/^(\s*)([\s\S]*?)(\s*)$/) as RegExpMatchArray;
+    return `${lead}${OPEN}${core}${CLOSE}${trail}`;
+  }).join('');
+}
 
 type Found = { css: Map<string, string> };
 
@@ -63,8 +93,9 @@ const grad = (hex: string) => `linear-gradient(${hex},${hex})`;
 const cls = (hex: string) => hex.slice(1).toLowerCase();
 
 // The classes for one opening tag, from its inline style. Adds the matching
-// rules to `found.css`. Returns the new style and the classes.
-function pinTag(tag: string, style: string, found: Found): { style: string; classes: string[] } {
+// rules to `found.css`. Returns the new style, the classes, and the text
+// colour the tag asked for before any change ('' when it sets none).
+function pinTag(tag: string, style: string, found: Found): { style: string; classes: string[]; color: string } {
   const decls = declarations(style);
   const get = (...props: string[]) => decls.find(([p]) => props.includes(p))?.[1] ?? '';
   const bg = get('background', 'background-color').toLowerCase();
@@ -93,10 +124,10 @@ function pinTag(tag: string, style: string, found: Found): { style: string; clas
       `background-image:linear-gradient(to right,${left[2]} ${left[1]},transparent ${left[1]}) !important;` +
       `background-origin:border-box !important;`);
   }
-  // Text colour. A white label on a purple button stays white.
+  // Secondary text gets its mid-tone colour; main text keeps its colour.
   let out = style;
   const color = get('color').toLowerCase();
-  const next = bg === BUTTON_PURPLE && color === '#ffffff' ? '' : TEXT[color] ?? '';
+  const next = TEXT[color] ?? '';
   if (next) {
     const isLink = tag === 'a' && !HEX.test(bg) && !border;
     out = [
@@ -105,7 +136,7 @@ function pinTag(tag: string, style: string, found: Found): { style: string; clas
       ...(isLink ? ['text-decoration:underline'] : []),
     ].join(';') + ';';
   }
-  return { style: out, classes };
+  return { style: out, classes, color };
 }
 
 function addClasses(attrs: string, classes: string[]): string {
@@ -120,25 +151,40 @@ export function gmailDarkMode(html: string): string {
   const headEnd = html.indexOf('</head>');
   if (bodyAt === -1 || headEnd === -1 || html.includes('<style>u + .body')) return html;
   const found: Found = { css: new Map() };
+  // The open elements with the text colour each one gives its text (its own,
+  // or the one it inherits), as the template wrote it.
+  const open: { tag: string; color: string }[] = [];
+  const inherited = () => (open.length ? open[open.length - 1].color : '');
   const body = html.slice(bodyAt).replace(/<!--[\s\S]*?-->|<[^>]+>|[^<]+/g, (token) => {
-    if (token.startsWith('<!--') || token.startsWith('</')) return token;
-    if (!token.startsWith('<')) return token;
+    if (token.startsWith('<!--')) return token;
+    if (token.startsWith('</')) {
+      const name = token.slice(2, -1).trim().toLowerCase();
+      const at = open.map((o) => o.tag).lastIndexOf(name);
+      if (at !== -1) open.length = at;
+      return token;
+    }
+    if (!token.startsWith('<')) return MAIN_TEXT.has(inherited()) ? blendText(token) : token;
     const m = token.match(/^<([a-zA-Z0-9]+)([\s\S]*?)(\/?)>$/);
     if (!m) return token;
     const tag = m[1].toLowerCase();
     let attrs = m[2];
     const classes: string[] = [];
     if (tag === 'body') classes.push('body');
+    let color = inherited();
     const style = attrs.match(/\sstyle="([^"]*)"/);
     if (style) {
       const pinned = pinTag(tag, style[1], found);
       classes.push(...pinned.classes);
+      if (pinned.color) color = pinned.color;
       if (pinned.style !== style[1]) attrs = attrs.replace(style[0], ` style="${pinned.style}"`);
     }
+    if (!VOID.has(tag) && !m[3]) open.push({ tag, color });
     return `<${m[1]}${addClasses(attrs, classes)}${m[3]}>`;
   });
   const rules = [
     'u + .body{}', // marks the email as treated, so a second pass does nothing
+    'u + .body .gbs{background:#000;mix-blend-mode:screen;}',
+    'u + .body .gbd{background:#000;mix-blend-mode:difference;}',
     // The body itself is the ".body" element, so its own pin has no space.
     ...[...found.css].map(([name, css]) => `u + .body .${name},u + .body.${name}{${css}}`),
   ];

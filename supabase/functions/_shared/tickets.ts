@@ -2,7 +2,10 @@
 // All amounts are integer minor units end to end (the schema stores minor units,
 // so the old toMinor/toMajor conversions on stored values are gone).
 import { SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import { appOrigin, emailFooter, escapeHtml, formatEventDateLong, formatTimeRange, sendEmail } from './email.ts';
+import {
+  appOrigin, DETAIL_LABELS, detailRows, emailCard, emailFooter, escapeHtml, formatEventDateLong,
+  formatTimeRange, sendEmail,
+} from './email.ts';
 
 // The platform fee itself (default, per-event override, the maths) lives in
 // ./fees.ts. The functions below take the fee already resolved for the event.
@@ -207,6 +210,14 @@ export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?:
       <p style="margin:0;font-size:11px;color:#5a5a7a;">Single-use · valid until first scan</p>
     </div>`).join('');
 
+  // The same card, helper and labels as the reminder, update and digest emails.
+  const detailsCard = emailCard('Event Details', detailRows([
+    [DETAIL_LABELS.date, dateStr],
+    [DETAIL_LABELS.time, timeRange],
+    [DETAIL_LABELS.venue, venueParts],
+    [DETAIL_LABELS.ticket, tierName],
+  ]));
+
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
@@ -217,15 +228,7 @@ export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?:
     ${guestName ? `<p style="margin:0 0 24px;text-align:center;color:#b0b0c8;">Hi ${guestName},${entries.length > 1 ? ` here are your ${entries.length} tickets` : ''}</p>` : ''}
     ${entries.length > 1 ? `<p style="margin:0 0 16px;text-align:center;font-size:12px;color:#7a7a9a;">Each QR admits one person — forward or show them separately.</p>` : ''}
     ${qrBlocks}
-    <div style="background:#15151f;border:1px solid #2a2a3a;border-radius:16px;padding:20px;margin-top:16px;">
-      <p style="margin:0 0 12px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#7a7a9a;">Event Details</p>
-      <div style="font-size:14px;color:#e8e8f0;line-height:1.7;">
-        ${dateStr ? `<div><span style="color:#7a7a9a;">Date:</span> ${escapeHtml(dateStr)}</div>` : ''}
-        ${timeRange ? `<div><span style="color:#7a7a9a;">Time:</span> ${escapeHtml(timeRange)}</div>` : ''}
-        ${venueParts ? `<div><span style="color:#7a7a9a;">Venue:</span> ${escapeHtml(venueParts)}</div>` : ''}
-        ${tierName ? `<div><span style="color:#7a7a9a;">Ticket:</span> ${escapeHtml(tierName)}</div>` : ''}
-      </div>
-    </div>
+    ${detailsCard}
     <div style="text-align:center;margin:24px 0 20px;">
       <a href="${passLink}" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:14px 28px;border-radius:12px;">View My Ticket</a>
     </div>

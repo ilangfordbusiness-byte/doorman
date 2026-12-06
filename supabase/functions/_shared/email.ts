@@ -387,6 +387,21 @@ export function emailCard(label: string | null, innerHtml: string): string {
     </div>`;
 }
 
+// The labels of an event's details, one spelling for every email (ticket,
+// reminder, update, digest, event created), so the emails cannot drift apart.
+export const DETAIL_LABELS = {
+  date: '📅 Date',
+  time: '🕐 Time',
+  venue: '📍 Venue',
+  address: '🗺️ Address',
+  location: '📍 Location',
+  dressCode: '👔 Dress code',
+  entryNotes: '📋 Entry notes',
+  ticket: '🎟️ Ticket',
+  tickets: '🎟️ Tickets',
+  status: '🔔 Status',
+} as const;
+
 // Label/value lines for a card; rows with an empty value are dropped.
 export function detailRows(rows: [string, unknown][]): string {
   const lines = rows

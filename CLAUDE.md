@@ -215,10 +215,12 @@ not a link), has been turned off (revoked, event over or cancelled, also in
 the middle of scanning), and too many attempts.
 
 Every outgoing email gets the Gmail dark mode treatment in `_shared/gmailDark.ts`
-(called from `withFooter`): Gmail-only gradient pins for the dark backgrounds, and
-mid-tone text colours in every mail app. Write templates with the plain DoorMan
-colours; do not add a `color-scheme` meta tag (Gmail then draws a white card
-around the email).
+(called from `withFooter`): Gmail-only gradient pins for the dark backgrounds,
+Gmail-only blend spans around the white main text (`#ffffff`, `#e8e8f0`), and
+mid-tone colours for secondary text in every mail app. Write templates with the
+plain DoorMan colours; do not add a `color-scheme` meta tag (Gmail then draws a
+white card around the email). Event detail rows use `detailRows` with the labels
+in `DETAIL_LABELS` (`_shared/email.ts`), so every email spells them the same.
 
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends
