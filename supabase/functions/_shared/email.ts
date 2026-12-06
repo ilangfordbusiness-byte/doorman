@@ -1,5 +1,6 @@
 import { serviceClient } from './db.ts';
 import { timeZoneSuffix } from './eventTime.ts';
+import { gmailDarkMode } from './gmailDark.ts';
 // Email via Resend (replaces the original app Core.SendEmail). Never throws — returns
 // { sent, error } so callers log failures without blocking the main flow.
 // With no RESEND_API_KEY set (local dev), logs and no-ops.
@@ -253,9 +254,11 @@ export function emailFooter(): string {
 function withFooter(html: string, unsubUrl: string): string {
   const footer = `<p style="margin:24px 0 0;text-align:center;font-size:10px;color:#3a3a4a;">Powered by DoorMan</p>
     <p style="margin:12px 0 0;text-align:center;"><a href="${unsubUrl}" style="display:inline-block;padding:6px 14px;border:1px solid #2a2a3a;border-radius:999px;font-size:11px;color:#7a7a9a;text-decoration:none;">Unsubscribe from notification emails</a></p>`;
-  if (html.includes(FOOTER_SLOT)) return html.replace(FOOTER_SLOT, footer);
+  // Last step for every email: the Gmail iPhone dark mode treatment
+  // (gmailDark.ts), after the footer is in so the footer gets it too.
+  if (html.includes(FOOTER_SLOT)) return gmailDarkMode(html.replace(FOOTER_SLOT, footer));
   const i = html.lastIndexOf('</body>');
-  return i === -1 ? html + footer : html.slice(0, i) + footer + html.slice(i);
+  return gmailDarkMode(i === -1 ? html + footer : html.slice(0, i) + footer + html.slice(i));
 }
 
 // Plain-text rendering of our email HTML: links become "label: url", images
