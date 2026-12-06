@@ -109,7 +109,8 @@ supabase/
                      by user id or email ignoring case; never phone)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
   templates/         Branded auth emails (confirmation, recovery, email change);
-                     links go to /auth/confirm on our domain, never *.supabase.co
+                     links go to /confirm-email (sign-up, email change) or
+                     /auth/confirm (recovery) on our domain, never *.supabase.co
   config.toml        Local stack config; verify_jwt=false list for machine-invoked functions
 
 scripts/push-auth-templates.mjs   Push supabase/templates to a hosted project
@@ -141,7 +142,7 @@ dev.sh               One-command local stack
 | `/business/:id/invite` | BusinessInvite (accept/decline a team invite) | invitee |
 | `/admin` | Admin | super-admin |
 | `/door-lists`, `/door-lists/:id` | DoorLists, DoorListCheckIn (Partiful CSV check-in lists) | allow-listed owner (`src/lib/featureAccess.js`) and people they invite |
-| `/privacy`, `/reset-password`, `/auth/confirm`, `/unsubscribe` | public pages (auth email links land on `/auth/confirm`; email footers link to `/unsubscribe`) | no session needed |
+| `/privacy`, `/reset-password`, `/auth/confirm`, `/confirm-email`, `/unsubscribe` | public pages (auth email links land on `/confirm-email` or `/auth/confirm`, one page; the iOS app claims only `/auth/confirm`, so sign-up links always open the current web code; email footers link to `/unsubscribe`) | no session needed |
 
 ### Edge functions
 
@@ -214,6 +215,12 @@ in Mailpit at http://127.0.0.1:54324.
 - **Schema changes are new migration files** with the next timestamp in
   `supabase/migrations/`. Extend the SQL tests when adding policies or RPCs.
 - **Money is integer minor units** everywhere except display.
+- **An email sign-up owns nothing until its address is confirmed**, and the
+  password set before the confirmation survives only for the browser that set
+  it (`src/lib/signupBinding.js`, triggers on `auth.users` in
+  `20261211120000_signup_email_ownership.sql`). Never link rows or copy
+  sign-up details to an unconfirmed account, and never confirm an address
+  through a path that skips those triggers.
 - **Phones are normalized** through `src/lib/phone.js` at the data-layer choke
   points. Matching elsewhere is exact string equality, so never bypass it.
 - **Event and promoter links come from `src/lib/shortLinks.js`.** A promoter

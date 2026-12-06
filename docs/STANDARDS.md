@@ -79,6 +79,11 @@ with it.
   only writer; the `events_guard_fee` trigger keeps the columns unchanged for
   client roles even if a grant is added by mistake. Never grant insert or
   update on these columns to `authenticated`.
+- **An address is owned by whoever proves it.** A password (or any profile
+  detail) sent with an email sign-up is not trusted until the address is
+  confirmed by the same browser that sent it; the triggers on `auth.users`
+  remove it otherwise. `signup_claims` holds that state and no client role can
+  read or write it.
 - Because of column grants, **`select('*')` fails on protected tables** — use
   explicit column lists (the compat layer's entity definitions already do).
 - Edge functions that are invoked by machines (webhooks, cron) authenticate via

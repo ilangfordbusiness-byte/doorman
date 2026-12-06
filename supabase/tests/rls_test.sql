@@ -2079,5 +2079,282 @@ begin
     end if;
   end;
 
+  -- ==========================================================================
+  -- Email sign-up ownership (20261211120000_signup_email_ownership.sql).
+  -- A password sign-up owns nothing until its address is confirmed, and the
+  -- password survives the confirmation only for the party that set it.
+  -- This whole suite is one transaction, and a confirmation in the creating
+  -- transaction is treated as the server's own, so each case sets
+  -- created_txid = 0 to stand for "confirmed later, through a link".
+  -- ==========================================================================
+  declare
+    v_so_ev uuid;
+    v_staff uuid;
+    v_guest uuid;
+    v_u1 uuid := 'b1b1b1b1-b1b1-41b1-b1b1-b1b1b1b1b1b1';  -- same browser
+    v_u2 uuid := 'b2b2b2b2-b2b2-42b2-b2b2-b2b2b2b2b2b2';  -- confirmed elsewhere
+    v_u3 uuid := 'b3b3b3b3-b3b3-43b3-b3b3-b3b3b3b3b3b3';  -- sign-in provider
+    v_u4 uuid := 'b4b4b4b4-b4b4-44b4-b4b4-b4b4b4b4b4b4';  -- old, never confirmed
+    v_u5 uuid := 'b5b5b5b5-b5b5-45b5-b5b5-b5b5b5b5b5b5';  -- old, but in use elsewhere
+    v_u6 uuid := 'b6b6b6b6-b6b6-46b6-b6b6-b6b6b6b6b6b6';  -- server-made, same transaction
+    v_secret text := repeat('5e', 32);
+    v_hash text := encode(sha256(convert_to(repeat('5e', 32), 'UTF8')), 'hex');
+    v_bool boolean;
+    v_n int;
+  begin
+    execute 'reset role';
+    insert into public.events (host_id, title, date, start_time, status)
+    values (alice, 'Sign-up ownership', current_date + 30, '20:00', 'draft')
+    returning id into v_so_ev;
+    -- the host typed these addresses with capitals
+    insert into public.event_staff (event_id, email, name)
+    values (v_so_ev, 'Same.Browser@signup.test', 'S') returning id into v_staff;
+    insert into public.guestlist_entries (event_id, guest_email, guest_name, status)
+    values (v_so_ev, 'Other.Device@signup.test', 'G', 'invited') returning id into v_guest;
+
+    -- ---- a pending sign-up owns nothing ----
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                            confirmation_token, raw_app_meta_data, raw_user_meta_data,
+                            created_at, updated_at)
+    values
+      ('00000000-0000-0000-0000-000000000000', v_u1, 'authenticated', 'authenticated',
+       'same.browser@signup.test', 'hash-one', 'token-one', '{}',
+       jsonb_build_object('full_name', 'Same Browser', 'phone', '+447000111001',
+                          'instagram', 'same', 'signup_binding', v_hash), now(), now()),
+      ('00000000-0000-0000-0000-000000000000', v_u2, 'authenticated', 'authenticated',
+       'other.device@signup.test', 'hash-two', 'token-two', '{}',
+       jsonb_build_object('full_name', 'Not Proven', 'phone', '+447000111002',
+                          'instagram', 'notproven', 'signup_binding', v_hash), now(), now());
+    update public.signup_claims set created_txid = 0 where user_id in (v_u1, v_u2);
+
+    if (select full_name <> '' or phone is not null or instagram is not null
+          from public.profiles where id = v_u1) then
+      raise exception 'FAIL: an unconfirmed sign-up has profile details';
+    end if;
+    if (select user_id from public.event_staff where id = v_staff) is not null
+       or (select guest_user_id from public.guestlist_entries where id = v_guest) is not null then
+      raise exception 'FAIL: rows were linked to an unconfirmed sign-up';
+    end if;
+    if (select binding_hash from public.signup_claims where user_id = v_u1) is distinct from v_hash then
+      raise exception 'FAIL: the sign-up binding was not stored';
+    end if;
+    perform pg_temp.ok('sign-up ownership: a pending sign-up has an empty profile and no rows');
+
+    -- ---- no client role can read or change the claims ----
+    -- (results only: whether a role is refused or simply sees nothing differs
+    -- between Supabase CLI versions)
+    perform pg_temp.go_anon();
+    begin
+      select count(*) into v_n from public.signup_claims;
+    exception when others then v_n := 0;
+    end;
+    if v_n <> 0 then raise exception 'FAIL: anon can read signup_claims'; end if;
+    begin
+      update public.signup_claims set armed_token = 'token-one';
+    exception when others then null;
+    end;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    begin
+      select count(*) into v_n from public.signup_claims;
+    exception when others then v_n := 0;
+    end;
+    if v_n <> 0 then raise exception 'FAIL: a signed-in user can read signup_claims'; end if;
+    begin
+      update public.signup_claims set armed_token = 'token-one', password_required = false;
+    exception when others then null;
+    end;
+    execute 'reset role';
+    if exists (select 1 from public.signup_claims where armed_token is not null) then
+      raise exception 'FAIL: a client role changed signup_claims';
+    end if;
+    perform pg_temp.ok('sign-up ownership: claims are not readable or writable by clients');
+
+    -- ---- arming needs both the token and the secret ----
+    perform pg_temp.go_anon();
+    perform public.arm_signup_confirmation('token-one', repeat('00', 32));  -- wrong secret
+    perform public.arm_signup_confirmation('token-two', '');                -- no secret
+    perform public.arm_signup_confirmation('', v_secret);                   -- no token
+    perform public.arm_signup_confirmation('no-such-token', v_secret);
+    execute 'reset role';
+    if exists (select 1 from public.signup_claims where armed_token is not null) then
+      raise exception 'FAIL: armed without the token and the secret together';
+    end if;
+    perform pg_temp.go_anon();
+    perform public.arm_signup_confirmation('token-one', v_secret);
+    execute 'reset role';
+    if (select armed_token from public.signup_claims where user_id = v_u1) is distinct from 'token-one'
+       or (select armed_token from public.signup_claims where user_id = v_u2) is not null then
+      raise exception 'FAIL: token + secret did not arm exactly one sign-up';
+    end if;
+    perform pg_temp.ok('sign-up ownership: only token + secret together arm a confirmation');
+
+    -- ---- confirmed where it started: password kept, details and rows applied ----
+    update auth.users set email_confirmed_at = now(), confirmation_token = '' where id = v_u1;
+    set constraints all immediate;
+    set constraints all deferred;
+    if (select encrypted_password from auth.users where id = v_u1) is distinct from 'hash-one' then
+      raise exception 'FAIL: the password of a confirmation from the same browser was removed';
+    end if;
+    if (select full_name || '|' || phone || '|' || instagram from public.profiles where id = v_u1)
+         is distinct from 'Same Browser|+447000111001|same' then
+      raise exception 'FAIL: profile details were not applied at confirmation';
+    end if;
+    if (select user_id from public.event_staff where id = v_staff) is distinct from v_u1 then
+      raise exception 'FAIL: a staff row with a capitalised email was not linked at confirmation';
+    end if;
+    if exists (select 1 from public.signup_claims where user_id = v_u1)
+       or (select raw_user_meta_data ? 'signup_binding' from auth.users where id = v_u1) then
+      raise exception 'FAIL: binding state was left behind after a trusted confirmation';
+    end if;
+    perform pg_temp.impersonate(v_u1, 'same.browser@signup.test');
+    if public.signup_password_required() then
+      raise exception 'FAIL: password asked after a confirmation from the same browser';
+    end if;
+    execute 'reset role';
+    perform pg_temp.ok('sign-up ownership: same-browser confirmation keeps the password and links rows');
+
+    -- ---- confirmed anywhere else: password and details removed ----
+    update auth.users set email_confirmed_at = now(), confirmation_token = '' where id = v_u2;
+    set constraints all immediate;
+    set constraints all deferred;
+    if coalesce((select encrypted_password from auth.users where id = v_u2), '') <> '' then
+      raise exception 'FAIL: a password set before confirmation survived an unbound confirmation';
+    end if;
+    if (select full_name <> '' or phone is not null or instagram is not null
+          from public.profiles where id = v_u2) then
+      raise exception 'FAIL: details from the unproven party reached the profile';
+    end if;
+    if (select raw_user_meta_data ?| array['full_name', 'phone', 'instagram', 'signup_binding']
+          from auth.users where id = v_u2) then
+      raise exception 'FAIL: details from the unproven party stayed in the user metadata';
+    end if;
+    if (select guest_user_id from public.guestlist_entries where id = v_guest) is distinct from v_u2 then
+      raise exception 'FAIL: the guest entry was not linked to the confirmed account';
+    end if;
+    perform pg_temp.impersonate(v_u2, 'other.device@signup.test');
+    if not public.signup_password_required() then
+      raise exception 'FAIL: no password is asked after an unbound confirmation';
+    end if;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if public.signup_password_required() then
+      raise exception 'FAIL: password asked of an unrelated account';
+    end if;
+    perform pg_temp.go_anon();
+    begin
+      v_bool := public.signup_password_required();
+    exception when others then v_bool := false;
+    end;
+    if v_bool then raise exception 'FAIL: signup_password_required is true for anon'; end if;
+    execute 'reset role';
+    -- the owner chooses a password
+    update auth.users set encrypted_password = 'hash-owner' where id = v_u2;
+    perform pg_temp.impersonate(v_u2, 'other.device@signup.test');
+    if public.signup_password_required() then
+      raise exception 'FAIL: password still asked after the owner set one';
+    end if;
+    execute 'reset role';
+    perform pg_temp.ok('sign-up ownership: an unbound confirmation removes the password until the owner sets one');
+
+    -- ---- sign-in provider (no password): works as before, nothing asked ----
+    insert into public.event_staff (event_id, email, name)
+    values (v_so_ev, 'provider@signup.test', 'P');
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+    values ('00000000-0000-0000-0000-000000000000', v_u3, 'authenticated', 'authenticated',
+            'provider@signup.test', '', '{}', jsonb_build_object('full_name', 'Provider Pat'), now(), now());
+    if exists (select 1 from public.event_staff where email = 'provider@signup.test' and user_id is not null) then
+      raise exception 'FAIL: rows linked before the provider account was confirmed';
+    end if;
+    update auth.users set email_confirmed_at = now() where id = v_u3;
+    if (select full_name from public.profiles where id = v_u3) is distinct from 'Provider Pat'
+       or not exists (select 1 from public.event_staff where email = 'provider@signup.test' and user_id = v_u3)
+       or exists (select 1 from public.signup_claims where user_id = v_u3) then
+      raise exception 'FAIL: a provider sign-in did not get its name and rows, or was asked for a password';
+    end if;
+    perform pg_temp.ok('sign-up ownership: provider accounts get their rows at confirmation, no password asked');
+
+    -- ---- made and confirmed by the server in one transaction: password kept ----
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+    values ('00000000-0000-0000-0000-000000000000', v_u6, 'authenticated', 'authenticated',
+            'server.made@signup.test', 'hash-server', '{}', '{}', now(), now());
+    update auth.users set email_confirmed_at = now() where id = v_u6;
+    if (select encrypted_password from auth.users where id = v_u6) is distinct from 'hash-server'
+       or exists (select 1 from public.signup_claims where user_id = v_u6) then
+      raise exception 'FAIL: an account made and confirmed by the server lost its password';
+    end if;
+    perform pg_temp.ok('sign-up ownership: server-made accounts keep their password');
+
+    -- ---- old unconfirmed accounts are removed, without taking rows with them ----
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+    values
+      ('00000000-0000-0000-0000-000000000000', v_u4, 'authenticated', 'authenticated',
+       'stale@signup.test', 'hash-four', '{}', '{}', now() - interval '8 days', now()),
+      ('00000000-0000-0000-0000-000000000000', v_u5, 'authenticated', 'authenticated',
+       'stale.used@signup.test', 'hash-five', '{}', '{}', now() - interval '8 days', now());
+    -- a row linked the old way (at sign-up), as existing data has them
+    insert into public.event_staff (event_id, email, name, user_id)
+    values (v_so_ev, 'stale@signup.test', 'Old link', v_u4) returning id into v_staff;
+    insert into public.friend_requests (sender_id, receiver_id) values (alice, v_u5);
+    v_n := public.purge_unconfirmed_accounts();
+    if exists (select 1 from auth.users where id = v_u4) then
+      raise exception 'FAIL: an 8-day-old unconfirmed account was not removed';
+    end if;
+    if (select count(*) from public.event_staff where id = v_staff and user_id is null) <> 1 then
+      raise exception 'FAIL: removing an unconfirmed account deleted its staff row or left it linked';
+    end if;
+    if not exists (select 1 from auth.users where id = v_u5) then
+      raise exception 'FAIL: an unconfirmed account that other rows point at was removed';
+    end if;
+    if (select count(*) from auth.users where id in (v_u1, v_u2, v_u3, v_u6)) <> 4 then
+      raise exception 'FAIL: the purge removed a confirmed account';
+    end if;
+    if v_n < 1 then raise exception 'FAIL: purge reported % removals', v_n; end if;
+    -- a signed-in user cannot run it: a fresh old account must survive the try
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+    values ('00000000-0000-0000-0000-000000000000', v_u4, 'authenticated', 'authenticated',
+            'stale@signup.test', 'hash-four', '{}', '{}', now() - interval '8 days', now());
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    begin
+      perform public.purge_unconfirmed_accounts();
+    exception when others then null;
+    end;
+    execute 'reset role';
+    if not exists (select 1 from auth.users where id = v_u4) then
+      raise exception 'FAIL: a signed-in user can run the purge';
+    end if;
+    perform pg_temp.ok('sign-up ownership: old unconfirmed accounts are purged, rows are kept unlinked');
+
+    -- ---- an email-change link belongs to the account that asked for it ----
+    update auth.users set email_change = 'new@signup.test',
+                          email_change_token_new = 'change-new', email_change_token_current = 'change-cur'
+     where id = v_u1;
+    perform pg_temp.impersonate(v_u1, 'same.browser@signup.test');
+    if not public.email_change_is_mine('change-new') or not public.email_change_is_mine('change-cur') then
+      raise exception 'FAIL: the account that asked for an email change is not recognised';
+    end if;
+    if public.email_change_is_mine('') or public.email_change_is_mine('something-else') then
+      raise exception 'FAIL: an empty or unknown token counts as an email change of this account';
+    end if;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if public.email_change_is_mine('change-new') then
+      raise exception 'FAIL: another account can claim an email-change link';
+    end if;
+    perform pg_temp.go_anon();
+    begin
+      v_bool := public.email_change_is_mine('change-new');
+    exception when others then v_bool := false;
+    end;
+    if v_bool then raise exception 'FAIL: anon can claim an email-change link'; end if;
+    execute 'reset role';
+    perform pg_temp.ok('sign-up ownership: an email-change link is accepted only for the account that asked');
+
+    delete from public.friend_requests where receiver_id = v_u5;
+    delete from auth.users where id in (v_u1, v_u2, v_u3, v_u4, v_u5, v_u6);
+    delete from public.events where id = v_so_ev;
+  end;
+
   execute 'reset role';
 end $test$;

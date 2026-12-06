@@ -15,6 +15,8 @@ import Layout from './components/Layout';
 import ImpersonationBanner from './components/ImpersonationBanner';
 import GetAppBanner from './components/GetAppBanner';
 import { stashRefFromUrl } from '@/lib/promoterRef';
+import { usePasswordRequired } from '@/hooks/usePasswordRequired';
+import ChoosePassword from '@/components/ChoosePassword';
 
 // Capture a promoter ?ref= before the auth gate decides what to render, so
 // attribution survives sign-up flows that never mount EventDetails.
@@ -75,7 +77,8 @@ const PageLoader = () => (
 );
 
 const AuthenticatedApp = () => {
-  const { isLoadingAuth, isLoadingPublicSettings, authError } = useAuth();
+  const { isLoadingAuth, isLoadingPublicSettings, authError, isAuthenticated } = useAuth();
+  const passwordGate = usePasswordRequired(isAuthenticated);
   // Router location (not window.location) so deep links that navigate a
   // running iOS app to a public page re-render this gate.
   const { pathname } = useLocation();
@@ -96,7 +99,7 @@ const AuthenticatedApp = () => {
     return <Suspense fallback={<PageLoader />}><Terms /></Suspense>;
   }
   // Auth email links land here with a token hash; there is no session yet.
-  if (pathname === '/auth/confirm') {
+  if (pathname === '/auth/confirm' || pathname === '/confirm-email') {
     return <Suspense fallback={<PageLoader />}><AuthConfirm /></Suspense>;
   }
   // The "Unsubscribe" link in every email lands here; the link carries its own token.
@@ -154,6 +157,13 @@ const AuthenticatedApp = () => {
       }
       return <Suspense fallback={<PageLoader />}><Login /></Suspense>;
     }
+  }
+
+  // The email was confirmed away from where the sign-up started, so the
+  // account has no password yet: ask for one before anything else. The reset
+  // page sets a password too, so it stays reachable.
+  if (passwordGate.required && pathname !== '/reset-password') {
+    return <ChoosePassword reason="signed-in" onDone={passwordGate.done} />;
   }
 
   // Render the main app
