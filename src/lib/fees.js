@@ -1,11 +1,11 @@
 // Client mirror of the platform fee (supabase/functions/_shared/tickets.ts):
-// a fixed part + 6% per ticket, computed on the post-discount price in minor
+// a fixed part + 2.4% per ticket, computed on the post-discount price in minor
 // units. The fixed part is per currency: 45p / 45c / 45¢, and 2.00 AED.
 // Used to show the booking fee that is added at checkout when an event passes
 // the fee to buyers (events.fee_mode === 'pass_on') — the server recomputes
 // independently. Tickets are shown at the host's face price while browsing.
 const FEE_FIXED_MINOR = { gbp: 45, eur: 45, usd: 45, aed: 200 };
-export const FEE_PERCENT = 0.06;
+export const FEE_PERCENT = 0.024;
 
 const code = (currency) => String(currency || "gbp").toLowerCase();
 

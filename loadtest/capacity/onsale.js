@@ -120,7 +120,7 @@ function checkoutDb(user) {
 
   let price = 1000;
   try { price = tier.json().price_minor; } catch { /* keep the seed price */ }
-  const fee = 45 + Math.round(0.06 * price);
+  const fee = 45 + Math.round(0.024 * price);
   const order = http.post(`${rest}/ticket_orders?select=*`, JSON.stringify({
     event_id: meta.event_id, tier_id: meta.tier_id, guest_user_id: user.id, guest_email: user.email,
     guest_name: `Loadtest User ${user.n}`, quantity: 1, unit_price_minor: price, discount_minor: 0,
