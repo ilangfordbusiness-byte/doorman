@@ -1,8 +1,14 @@
 import { serviceClient } from './db.ts';
 import { timeZoneSuffix } from './eventTime.ts';
+import { isRetryableStatus, MAX_SEND_ATTEMPTS, retryDelayMs } from './emailRetry.ts';
 // Email via Resend (replaces the original app Core.SendEmail). Never throws — returns
 // { sent, error } so callers log failures without blocking the main flow.
 // With no RESEND_API_KEY set (local dev), logs and no-ops.
+//
+// Rate limit: Resend allows 10 requests a second for the whole team. A 429 or
+// a 5xx is tried again (three tries, short waits, because callers such as the
+// ticket webhook wait for this) with one Idempotency-Key, so a ticket email is
+// not lost to a busy moment and is never sent twice.
 //
 // Deliverability: every email carries a plain-text alternative (HTML-only
 // mail scores worse with Gmail/Outlook filters), and `bulk` sends — the
@@ -25,6 +31,7 @@ export async function sendEmail(
   const key = Deno.env.get('RESEND_API_KEY');
   const from = Deno.env.get('EMAIL_FROM') || 'DoorMan <tickets@thedoorman.app>';
   const recipient = normalizeEmail(to);
+  let retryAfter: string | null = null;
   try {
     // Opted-out addresses never get notification mail. The check runs before
     // the RESEND_API_KEY noop so local runs log the skip too, and a failed
@@ -38,17 +45,34 @@ export async function sendEmail(
       console.log(`[email noop — RESEND_API_KEY unset] to=${to} subject=${subject}`);
       return { sent: false, error: 'RESEND_API_KEY not set' };
     }
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(await resendPayload(from, { to, subject, html, text }, bulk)),
-    });
-    if (!res.ok) {
-      const err = await res.text();
-      console.log('sendEmail error', err);
-      return { sent: false, error: err };
+    const body = JSON.stringify(await resendPayload(from, { to, subject, html, text }, bulk));
+    const idempotencyKey = crypto.randomUUID();
+    let lastError = 'send failed';
+    for (let attempt = 0; attempt < SINGLE_SEND_ATTEMPTS; attempt++) {
+      if (attempt > 0) await sleep(retryDelayMs(attempt - 1, retryAfter, SINGLE_SEND_MAX_WAIT_MS));
+      retryAfter = null;
+      let res: Response;
+      try {
+        res = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${key}`,
+            'Content-Type': 'application/json',
+            'Idempotency-Key': idempotencyKey,
+          },
+          body,
+        });
+      } catch (e) {
+        lastError = e instanceof Error ? e.message : String(e);
+        continue;
+      }
+      if (res.ok) return { sent: true };
+      lastError = await res.text();
+      if (!isRetryableStatus(res.status, errorName(lastError))) break;
+      retryAfter = res.headers.get('retry-after');
     }
-    return { sent: true };
+    console.log('sendEmail error', lastError);
+    return { sent: false, error: lastError };
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     console.log('sendEmail error', msg);
@@ -82,20 +106,49 @@ async function resendPayload(
 // Bulk mail to many recipients (a guestlist, the weekly digest). Resend allows
 // 10 requests a second, so one sendEmail per recipient in parallel gets most
 // of a large send rejected with 429. This goes through the batch endpoint
-// instead: up to 100 emails per request, one request at a time, retrying a
-// 429. Same rules as a bulk sendEmail: opted-out addresses are skipped (a
-// failed lookup skips that chunk), every email carries its unsubscribe link
-// and headers. Never throws; returns counts.
+// instead: up to 100 emails per request, one request at a time with a short
+// gap, and a 429 or 5xx tried again with backoff (emailRetry.ts). Same rules
+// as a bulk sendEmail: opted-out addresses are skipped (a failed lookup skips
+// that chunk), every email carries its unsubscribe link and headers. Never
+// throws; returns counts.
+//
+// `idempotencyScope` (for example "digest:2026-12-10") makes each batch's
+// Idempotency-Key a hash of the scope and the batch contents. Resend keeps a
+// key for 24 hours, so a second run of the same send in that time does not
+// mail a batch that was already accepted, and does send a batch that failed.
+// This is a best effort: a batch whose recipients changed between the runs
+// (a new sign-up, a new opt-out) is a new batch and is sent again.
 const BATCH_SIZE = 100; // Resend's maximum per batch request
+const BATCH_GAP_MS = 250; // leaves most of the 10 requests/second for ticket mail
+const SINGLE_SEND_ATTEMPTS = 3;
+const SINGLE_SEND_MAX_WAIT_MS = 3000;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// The `name` of a Resend error body ('' when it is not JSON).
+function errorName(body: string): string {
+  try {
+    return String(JSON.parse(body)?.name ?? '');
+  } catch {
+    return '';
+  }
+}
+
+async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 export async function sendBulkEmails(
   messages: { to: string; subject: string; html: string; text?: string }[],
+  { idempotencyScope }: { idempotencyScope?: string } = {},
 ): Promise<{ sent: number; skipped: number; failed: number }> {
   const key = Deno.env.get('RESEND_API_KEY');
   const from = Deno.env.get('EMAIL_FROM') || 'DoorMan <tickets@thedoorman.app>';
   let sent = 0;
   let skipped = 0;
   let failed = 0;
+  let requests = 0;
   for (let i = 0; i < messages.length; i += BATCH_SIZE) {
     const chunk = messages.slice(i, i + BATCH_SIZE);
     try {
@@ -114,7 +167,12 @@ export async function sendBulkEmails(
         continue;
       }
       const payload = await Promise.all(deliverable.map((m) => resendPayload(from, m, true)));
-      const result = await postBatch(key, payload);
+      const body = JSON.stringify(payload);
+      const idempotencyKey = idempotencyScope
+        ? `${idempotencyScope}:${await sha256Hex(`${idempotencyScope}\n${body}`)}`
+        : crypto.randomUUID();
+      if (requests++ > 0) await sleep(BATCH_GAP_MS);
+      const result = await postBatch(key, body, idempotencyKey);
       sent += result.sent;
       failed += deliverable.length - result.sent;
     } catch (e) {
@@ -137,11 +195,14 @@ async function unsubscribedAmong(emails: string[]): Promise<Set<string>> {
 
 // POST one batch; returns how many Resend accepted. Permissive validation, so
 // one malformed address fails only its own email. A 429 means nothing was
-// sent, so it is retried; the idempotency key stops a retry after a dropped
-// response from sending twice.
-async function postBatch(key: string, payload: unknown[]): Promise<{ sent: number }> {
-  const idempotencyKey = crypto.randomUUID();
-  for (let attempt = 0; attempt < 4; attempt++) {
+// sent, so it is tried again after the wait Resend asks for; a 5xx or a
+// dropped connection is tried again too. Every try carries the same
+// idempotency key, so a try that follows a lost response cannot send twice.
+async function postBatch(key: string, body: string, idempotencyKey: string): Promise<{ sent: number }> {
+  let retryAfter: string | null = null;
+  for (let attempt = 0; attempt < MAX_SEND_ATTEMPTS; attempt++) {
+    if (attempt > 0) await sleep(retryDelayMs(attempt - 1, retryAfter));
+    retryAfter = null;
     try {
       const res = await fetch('https://api.resend.com/emails/batch', {
         method: 'POST',
@@ -151,23 +212,24 @@ async function postBatch(key: string, payload: unknown[]): Promise<{ sent: numbe
           'Idempotency-Key': idempotencyKey,
           'x-batch-validation': 'permissive',
         },
-        body: JSON.stringify(payload),
+        body,
       });
-      if (res.status === 429) {
-        const wait = Number(res.headers.get('retry-after')) || attempt + 1;
-        await new Promise((r) => setTimeout(r, wait * 1000));
+      const text = await res.text();
+      if (!res.ok) {
+        console.log(`sendBulkEmails error ${res.status} (try ${attempt + 1} of ${MAX_SEND_ATTEMPTS})`, text);
+        if (!isRetryableStatus(res.status, errorName(text))) return { sent: 0 };
+        retryAfter = res.headers.get('retry-after');
         continue;
       }
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        console.log('sendBulkEmails error', JSON.stringify(body));
-        return { sent: 0 };
-      }
-      for (const e of body.errors ?? []) console.log('sendBulkEmails error', JSON.stringify(e));
-      return { sent: (body.data ?? []).length };
+      // deno-lint-ignore no-explicit-any
+      let parsed: any = {};
+      try {
+        parsed = JSON.parse(text);
+      } catch { /* an empty or non-JSON 2xx body counts as nothing accepted */ }
+      for (const e of parsed.errors ?? []) console.log('sendBulkEmails error', JSON.stringify(e));
+      return { sent: (parsed.data ?? []).length };
     } catch (e) {
       console.log('sendBulkEmails error', e instanceof Error ? e.message : String(e));
-      await new Promise((r) => setTimeout(r, (attempt + 1) * 1000));
     }
   }
   return { sent: 0 };

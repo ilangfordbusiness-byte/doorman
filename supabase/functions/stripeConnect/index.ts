@@ -1,7 +1,7 @@
 // Stripe Connect: host/business/promoter onboarding, dashboard links, status +
 // balances. Port of the original app stripeConnect function; profiles/business rows
 // replace the original app user object, balances are computed from *_minor columns.
-import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
+import { chunk, getCaller, json, preflight, selectAll, serviceClient } from '../_shared/db.ts';
 import { toMajor } from '../_shared/tickets.ts';
 import { allowedOrigins, safeRedirect } from '../_shared/origins.ts';
 
@@ -107,6 +107,21 @@ Deno.serve(async (req) => {
 
     let accountId: string | null = user.stripe_account_id;
 
+    // Paid orders whose money the platform still holds, for a set of events.
+    // Read in pages (one request stops at 1000 rows, which would understate a
+    // balance) and 100 events at a time (the ids go in the URL).
+    async function platformHeldOrders(eventIds: string[]) {
+      const orders: { event_id: string; host_net_minor: number | null }[] = [];
+      for (const part of chunk(eventIds, 100)) {
+        orders.push(...await selectAll<{ event_id: string; host_net_minor: number | null }>((from, to) =>
+          svc.from('ticket_orders')
+            .select('event_id, host_net_minor').in('event_id', part).eq('status', 'paid')
+            .is('payout_destination', null)
+            .order('id').range(from, to)));
+      }
+      return orders;
+    }
+
     // Per-currency earned/withdrawn balances for the signed-in user.
     async function computeBalances() {
       const balances: Record<string, { earned: number; withdrawn: number; role: string }> = {};
@@ -121,10 +136,8 @@ Deno.serve(async (req) => {
         // Only platform-held (legacy, pre-auto-payout) orders count as owed
         // here — orders with a payout_destination were paid to the host's
         // connected account inside the charge itself.
-        const { data: orders } = await svc.from('ticket_orders')
-          .select('event_id, host_net_minor').in('event_id', eventIds).eq('status', 'paid')
-          .is('payout_destination', null);
-        for (const o of orders ?? []) {
+        const orders = await platformHeldOrders(eventIds);
+        for (const o of orders) {
           const cur = eventCurrency[o.event_id];
           if (!balances[cur]) balances[cur] = { earned: 0, withdrawn: 0, role: 'host' };
           balances[cur].earned += Number(o.host_net_minor || 0);
@@ -332,13 +345,11 @@ Deno.serve(async (req) => {
         .select('id, currency').eq('business_id', businessId);
       const ids = (events ?? []).map((e) => e.id);
       if (ids.length) {
-        const { data: orders } = await svc.from('ticket_orders')
-          .select('event_id, host_net_minor').in('event_id', ids).eq('status', 'paid')
-          .is('payout_destination', null);
+        const orders = await platformHeldOrders(ids);
         const curOf = Object.fromEntries(
           (events ?? []).map((e) => [e.id, String(e.currency || 'gbp').toLowerCase()]),
         );
-        for (const o of orders ?? []) {
+        for (const o of orders) {
           const cur = curOf[o.event_id];
           balances[cur] = (balances[cur] || 0) + Number(o.host_net_minor || 0);
         }
