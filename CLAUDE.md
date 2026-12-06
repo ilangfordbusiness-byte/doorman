@@ -118,7 +118,13 @@ supabase/
                      doorRate.ts (rate limit for requests that come with a
                      scanner link: the two limits and the one SQL call that
                      counts; signed-in callers never go through it),
-                     eventTime.ts (event wall-clock helpers in the event's zone)
+                     eventTime.ts (event wall-clock helpers in the event's zone),
+                     push.ts (APNs sender and fan-out: sendPushToUsers sends to
+                     users' devices and removes dead tokens),
+                     pushAudience.ts (who gets a push about one event: users with
+                     a device and no guest-list entry for it; one SQL query,
+                     `push_users_without_entry`),
+                     eventPushCopy.ts (the words of the new-event push)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
   templates/         Branded auth emails (confirmation, recovery, email change);
                      links go to /confirm-email (sign-up, email change) or
@@ -172,6 +178,8 @@ staff member, or a door scanner link in the `x-door-link` header), `doorLinks`
 HTTP 429 over the limit), `sendTicketEmail`,
 notifications (`notifyEventCreated`, `notifyEventUpdate`, `notifyChatMessage`,
 `sendEventReminders`, `sendNewEventsDigest` weekly on Thursdays),
+`notifyEventLive` (the new-event push: one push to every device when an
+event goes live; called by database triggers, see below),
 `announcePush` (one-off push to every device, run by hand; dry run unless
 the body carries `confirm: "send"`),
 `unsubscribeEmail` (email opt-out, HMAC-token auth),
@@ -222,6 +230,26 @@ mid-tone colours for secondary text in every mail app. Write templates with the
 plain DoorMan colours; do not add a `color-scheme` meta tag (Gmail then draws a
 white card around the email). Event detail rows use `detailRows` with the labels
 in `DETAIL_LABELS` (`_shared/email.ts`), so every email spells them the same.
+
+New-event push (`notifyEventLive`, migration `20261213120000`): an event "goes
+live" the first time it is on Discover, which is `status = 'published'`, and
+`is_public` or `discoverable`, and a date of today or later on the event's own
+clock (SQL function `event_is_live`). That can be the insert, a draft being
+published, or a published private event made public. The triggers
+`events_live_push_insert` / `events_live_push_update` call the function through
+pg_net with `AUTOMATION_SECRET` (`verify_jwt = false`), so no client code is
+involved and a push can never fail or slow the host's save. The database
+decides: `claim_event_live_push` gives each event one row in
+`event_live_pushes` (service-role only) for its whole life, so an edit, a retry
+or a second call sends nothing, and it holds the cap of 2 pushes per host and
+per business account in 24 hours (an event over the cap is recorded as
+`capped` and never pushes). The claim comes before the send: a failed send is
+not tried again. The push is not sent to the host, to anyone who already has a
+guest-list entry for the event (`_shared/pushAudience.ts`), to banned accounts
+or to people in a block with the host. The title is the event name, the body
+is the date, time and venue, and the tap opens `/event/<id>`.
+`notifyEventCreated` is unchanged: it only emails the host. End-to-end check
+against a local stack: `node scripts/check-new-event-push.mjs`.
 
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends
