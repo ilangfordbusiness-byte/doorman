@@ -10,6 +10,7 @@ import SlidingTabs from "@/components/SlidingTabs";
 import LoadingSpinner from "../components/LoadingSpinner";
 import TicketSalesQR from "../components/TicketSalesQR";
 import { COVERS } from "../components/CoverPicker";
+import PosterFill from "../components/PosterFill";
 
 function getCoverStyle(cover_image) {
   if (cover_image?.startsWith("__cover__")) {
@@ -180,15 +181,15 @@ export default function StaffHub() {
                     const coverStyle = getCoverStyle(event.cover_image);
                     if (coverStyle) {
                       return (
-                        <div className="relative aspect-square w-full" style={coverStyle}>
+                        <div className="relative aspect-[4/5] w-full" style={coverStyle}>
                           <div className="absolute inset-0 bg-gradient-to-t from-card via-transparent to-transparent" />
                         </div>
                       );
                     }
                     if (event.cover_image && !event.cover_image.startsWith("__cover__")) {
                       return (
-                        <div className="relative aspect-square overflow-hidden">
-                          <img src={event.cover_image} alt={event.title} className="w-full h-full object-cover" />
+                        <div className="relative aspect-[4/5] overflow-hidden">
+                          <PosterFill src={event.cover_image} alt={event.title} />
                           <div className="absolute inset-0 bg-gradient-to-t from-card via-transparent to-transparent" />
                         </div>
                       );
