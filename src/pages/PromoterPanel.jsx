@@ -2,7 +2,7 @@ import { currencySymbol } from "@/lib/money";
 import { useState, useEffect } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { api } from "@/api/data";
-import { ArrowLeft, Plus, Copy, Check, Trash2, ExternalLink, Megaphone, Pencil } from "lucide-react";
+import { ArrowLeft, Plus, Copy, Check, Trash2, ExternalLink, Pencil, ChevronDown, Pause, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import HomeButton from "@/components/HomeButton";
 import { Input } from "@/components/ui/input";
@@ -12,6 +12,22 @@ import { getLinkDomain, setLinkDomain as persistLinkDomain, discountLabel, usesR
 import { withPreviewVersion } from "@/lib/appUrl";
 import { EMAIL_NEEDED, EMAIL_RE, isEmailNeededError, promoterEmailError } from "@/lib/promoterEmail";
 import { cleanName, linkNameError, isNameTakenError, isNameFormatError, isShortUrl, displayUrl, promoterShareUrl, LINK_NAME_HINT, NAME_TAKEN } from "@/lib/shortLinks";
+
+// Colours for each selling promoter: the share bar, legend and avatar.
+const SHARE_COLORS = ["#a78bfa", "#f472b6", "#22d3ee", "#fbbf24", "#34d399", "#fb923c"];
+
+// 1234 -> "1,234"; 12.5 -> "12.50".
+function formatAmount(n) {
+  const v = Number(n || 0);
+  return Number.isInteger(v)
+    ? v.toLocaleString("en-GB")
+    : v.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+// Tickets per click as a percentage; a dash before anyone has clicked.
+function conversion(tickets, clicks) {
+  return clicks > 0 ? `${((tickets / clicks) * 100).toFixed(1)}%` : "—";
+}
 
 export default function PromoterPanel() {
   const { id } = useParams();
@@ -47,6 +63,8 @@ export default function PromoterPanel() {
   const [editEmail, setEditEmail] = useState("");
   const [editEmailErr, setEditEmailErr] = useState("");
   const [savingEmail, setSavingEmail] = useState(false);
+  const [showAdd, setShowAdd] = useState(false);
+  const [manageId, setManageId] = useState(null);
 
   useEffect(() => { load(); }, [id]);
 
@@ -59,7 +77,8 @@ export default function PromoterPanel() {
       if (!events.length) return navigate("/");
       if (!events[0].can_manage) return navigate(`/event/${id}`);
       setEvent(events[0]);
-      setPromoters(proms.sort((a, b) => Number(b.tickets_sold || 0) - Number(a.tickets_sold || 0)));
+      setPromoters(proms.sort((a, b) =>
+        Number(b.tickets_sold || 0) - Number(a.tickets_sold || 0) || Number(b.clicks || 0) - Number(a.clicks || 0)));
     } catch (e) {
       console.error(e);
     } finally {
@@ -123,6 +142,7 @@ export default function PromoterPanel() {
       });
       setName(""); setEmail(""); setCvalue(""); setDtype("none"); setDvalue(""); setDmax("");
       setLinkName(""); setLinkNameErr("");
+      setShowAdd(false);
       toast({ title: "Promoter added!" });
       load();
     } catch (e) {
@@ -240,307 +260,379 @@ export default function PromoterPanel() {
 
   const cur = String(event.currency || "gbp").toLowerCase();
   const sym = currencySymbol(cur);
-  const totalTickets = promoters.reduce((s, p) => s + Number(p.tickets_sold || 0), 0);
-  const totalOwed = promoters.reduce((s, p) => s + Number(p.commission_owed || 0), 0);
   const shortDomain = linkDomain.replace(/^https?:\/\//, "");
+  const totalClicks = promoters.reduce((s, p) => s + Number(p.clicks || 0), 0);
+  const totalTickets = promoters.reduce((s, p) => s + Number(p.tickets_sold || 0), 0);
+  const totalSales = promoters.reduce((s, p) => s + Number(p.total_sales || 0), 0);
+  const totalOwed = promoters.reduce((s, p) => s + Number(p.commission_owed || 0), 0);
+  const activeCount = promoters.filter((p) => p.status === "active").length;
+  // Commission owed is only shown where a commission exists (set now, or
+  // earned earlier and not yet paid). Tracking-only promoters never show it.
+  const showsOwed = (p) => Number(p.commission_value || 0) > 0 || Number(p.commission_owed || 0) > 0;
+  const anyOwed = promoters.some(showsOwed);
+  const sellers = promoters.filter((p) => Number(p.tickets_sold || 0) > 0);
+  const colorOf = (p) => {
+    const i = sellers.indexOf(p);
+    return i === -1 ? "#52525b" : SHARE_COLORS[i % SHARE_COLORS.length];
+  };
+  const money = (n) => `${sym}${formatAmount(n)}`;
+
+  const tiles = [
+    { label: "Clicks", value: totalClicks.toLocaleString("en-GB"), hint: "times a link was opened" },
+    { label: "Tickets", value: totalTickets.toLocaleString("en-GB"), hint: "bought through a link" },
+    { label: "Conversion", value: conversion(totalTickets, totalClicks), hint: "tickets per click", tone: "text-emerald-400" },
+  ];
+  if (anyOwed) tiles.push({ label: "Commission owed", value: money(totalOwed), hint: "to promoters on commission", tone: "text-amber-400" });
 
   return (
-    <div className="max-w-lg mx-auto px-4 pt-4 pb-8">
-      <div className="flex items-center gap-3 mb-6">
-        <Button variant="ghost" size="icon" className="rounded-full" onClick={() => navigate(`/event/${id}`)}>
+    <div className="max-w-lg mx-auto px-4 pt-4 pb-10">
+      <div className="flex items-center gap-3 mb-4">
+        <Button variant="ghost" size="icon" className="rounded-full flex-shrink-0" onClick={() => navigate(`/event/${id}`)} aria-label="Back to event">
           <ArrowLeft className="w-5 h-5" />
         </Button>
-        <h1 className="font-heading font-bold text-xl flex-1">Promoters</h1>
+        <div className="min-w-0 flex-1">
+          <h1 className="font-heading font-bold text-xl leading-tight">Promoters</h1>
+          <p className="text-xs text-muted-foreground truncate">{event.title}</p>
+        </div>
         <HomeButton />
       </div>
-      <p className="text-sm text-muted-foreground mb-5">{event.title}</p>
 
-      {/* Summary across all promoters */}
-      <div className="grid grid-cols-3 gap-2 mb-5">
-        <div className="bg-secondary/40 rounded-xl p-3 border border-border/50 text-center">
-          <p className="text-lg font-bold font-heading">{promoters.length}</p>
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Promoters</p>
-        </div>
-        <div className="bg-secondary/40 rounded-xl p-3 border border-border/50 text-center">
-          <p className="text-lg font-bold font-heading">{totalTickets}</p>
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Tickets Sold</p>
-        </div>
-        <div className="bg-secondary/40 rounded-xl p-3 border border-border/50 text-center">
-          <p className="text-lg font-bold font-heading text-amber-400">{sym}{totalOwed.toFixed(2)}</p>
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider">Commission Owed</p>
+      {/* Headline numbers across all promoters */}
+      <div className="rounded-3xl p-[1.5px] bg-gradient-to-br from-violet-500/70 via-fuchsia-500/40 to-cyan-400/50">
+        <div className="rounded-[22px] bg-card p-4">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Sales through promoters</p>
+          <p className="font-heading font-bold text-[40px] leading-none mt-2" data-testid="promoter-total-sales">{money(totalSales)}</p>
+          <p className="text-[13px] text-muted-foreground mt-1.5">
+            <b className="text-foreground">{totalTickets.toLocaleString("en-GB")}</b> {totalTickets === 1 ? "ticket" : "tickets"} from{" "}
+            <b className="text-foreground">{totalClicks.toLocaleString("en-GB")}</b> link {totalClicks === 1 ? "click" : "clicks"}
+            {" · "}{activeCount} active {activeCount === 1 ? "promoter" : "promoters"}
+          </p>
+
+          <div className={`grid gap-2 mt-4 ${tiles.length === 4 ? "grid-cols-2" : "grid-cols-3"}`}>
+            {tiles.map((t) => (
+              <div key={t.label} className="rounded-2xl bg-secondary/40 border border-border/50 px-3 py-2.5">
+                <p className={`font-heading font-bold text-xl leading-none ${t.tone || ""}`}>{t.value}</p>
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground mt-1.5">{t.label}</p>
+                <p className="text-[10px] text-muted-foreground/70 mt-0.5 leading-snug">{t.hint}</p>
+              </div>
+            ))}
+          </div>
+
+          {sellers.length > 0 && (
+            <div className="mt-4">
+              <div className="flex items-center justify-between mb-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Who&apos;s selling</p>
+                <p className="text-[11px] text-muted-foreground/70">share of tickets</p>
+              </div>
+              <div className="h-2.5 rounded-full overflow-hidden flex bg-secondary/50">
+                {sellers.map((p, i) => (
+                  <div key={p.id} className={`h-full ${i ? "border-l-2 border-card" : ""}`}
+                    style={{ width: `${(Number(p.tickets_sold) / totalTickets) * 100}%`, background: colorOf(p) }} />
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 mt-2">
+                {sellers.map((p) => (
+                  <span key={p.id} className="flex items-center gap-1.5 text-[11px] text-foreground/75">
+                    <span className="w-2 h-2 rounded-full" style={{ background: colorOf(p) }} />
+                    {p.name} {Math.round((Number(p.tickets_sold) / totalTickets) * 100)}%
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
-      {/* Public link domain */}
-      <div className="bg-card rounded-2xl border border-border p-4 mb-5">
-        <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-2">Public link domain</p>
-        <div className="flex gap-2">
-          <Input value={domainInput} onChange={(e) => setDomainInput(e.target.value)} placeholder="yourdomain.com" className="h-10" />
-          <Button size="sm" className="h-10 rounded-xl flex-shrink-0" onClick={saveDomain}>Save</Button>
-        </div>
-        <p className="text-[10px] text-muted-foreground mt-1.5 leading-relaxed">Tracking links use this domain. Set it to your live domain so guests land on the real app — and deep-link into it if installed.</p>
-      </div>
-
-      {/* Add promoter */}
-      <div className="bg-card rounded-2xl border border-border p-4 mb-5 space-y-3">
-        <h3 className="font-heading font-semibold text-sm flex items-center gap-2"><Plus className="w-4 h-4" /> Add Promoter</h3>
-        <Input placeholder="Promoter name" value={name} onChange={(e) => setName(e.target.value)} className="h-10" />
-        <div>
-          <Input placeholder="Promoter's account email" value={email} onChange={(e) => setEmail(e.target.value)} className="h-10" />
-          <p className="text-[10px] text-muted-foreground mt-1 leading-relaxed">Optional with 0 commission. Needed to pay a commission.</p>
-        </div>
-        <div className="flex gap-2">
-          <select
-            value={ctype}
-            onChange={(e) => setCtype(e.target.value)}
-            className="h-10 px-2 rounded-lg bg-secondary/50 border border-border text-sm flex-shrink-0"
-          >
-            <option value="percent">% of ticket</option>
-            <option value="flat">Flat per ticket</option>
-          </select>
-          <Input
-            type="number"
-            placeholder={ctype === "percent" ? "e.g. 10" : `e.g. 2.00 (${sym})`}
-            value={cvalue}
-            onChange={(e) => setCvalue(e.target.value)}
-            className="h-10 flex-1"
-          />
-        </div>
-        <div>
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-1.5">Short link name (optional)</p>
-          <Input
-            placeholder="e.g. reframe"
-            value={linkName}
-            onChange={(e) => {
-              const v = e.target.value.toLowerCase();
-              setLinkName(v);
-              setLinkNameErr(checkLinkName(v));
-            }}
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            maxLength={30}
-            aria-label="Short link name"
-            className={`h-10 ${linkNameErr ? "border-destructive" : ""}`}
-          />
-          {linkNameErr
-            ? <p className="text-[11px] text-destructive mt-1" role="alert">{linkNameErr}</p>
-            : (
-              <p className="text-[10px] text-muted-foreground mt-1 leading-relaxed">
-                {event.slug
-                  ? <>Their link becomes <span className="font-mono">{shortDomain}/e/{event.slug}/{cleanName(linkName) || "name"}</span></>
-                  : <>Short links also need a short link name for the event. Set it in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.</>}
-              </p>
-            )}
-        </div>
-        <div>
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-1.5">Guest discount (optional)</p>
+      {/* Add promoter: a button that opens the form */}
+      {!showAdd ? (
+        <Button className="w-full h-12 rounded-2xl mt-4 font-semibold text-base gap-2" onClick={() => setShowAdd(true)}>
+          <Plus className="w-4 h-4" /> Add promoter
+        </Button>
+      ) : (
+        <div className="bg-card rounded-2xl border border-border p-4 mt-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-heading font-semibold">New promoter</h3>
+            <button onClick={() => setShowAdd(false)} className="text-sm text-muted-foreground hover:text-foreground">Cancel</button>
+          </div>
+          <Input placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} className="h-11" aria-label="Promoter name" />
           <div className="flex gap-2">
             <select
-              value={dtype}
-              onChange={(e) => setDtype(e.target.value)}
-              className="h-10 px-2 rounded-lg bg-secondary/50 border border-border text-sm flex-shrink-0"
+              value={ctype}
+              onChange={(e) => setCtype(e.target.value)}
+              aria-label="Commission type"
+              className="h-11 px-2 rounded-lg bg-secondary/50 border border-border text-sm flex-shrink-0"
             >
-              <option value="none">No discount</option>
-              <option value="percent">% off</option>
-              <option value="flat">Flat off</option>
+              <option value="percent">% of ticket</option>
+              <option value="flat">Flat per ticket</option>
             </select>
             <Input
               type="number"
-              placeholder={dtype === "percent" ? "e.g. 15" : dtype === "flat" ? `e.g. 5.00 (${sym})` : ""}
-              value={dvalue}
-              onChange={(e) => setDvalue(e.target.value)}
-              disabled={dtype === "none"}
-              className="h-10 flex-1"
-            />
-            <Input
-              type="number"
-              placeholder="Max (0=∞)"
-              value={dmax}
-              onChange={(e) => setDmax(e.target.value)}
-              disabled={dtype === "none"}
-              className="h-10 w-28"
+              placeholder={ctype === "percent" ? "%, or 0 for none" : `${sym}, or 0 for none`}
+              value={cvalue}
+              onChange={(e) => setCvalue(e.target.value)}
+              aria-label="Commission"
+              className="h-11 flex-1"
             />
           </div>
-        </div>
-        <Button className="w-full h-11 rounded-xl" onClick={addPromoter} disabled={saving || !name.trim() || cvalue === ""}>
-          {saving ? "Adding..." : "Add Promoter & Generate Link"}
-        </Button>
-      </div>
-
-      {/* Promoter list, best sellers first */}
-      <div className="space-y-3">
-        {promoters.length === 0 && (
-          <p className="text-sm text-muted-foreground text-center py-4">No promoters yet. Add one above to generate a tracking link.</p>
-        )}
-        {promoters.map((p) => (
-          <div key={p.id} className="bg-card rounded-2xl border border-border p-4">
-            <div className="flex items-start justify-between mb-2">
-              <div className="min-w-0">
-                <p className="font-heading font-semibold text-sm truncate">{p.name}</p>
-                <p className="text-[11px] text-muted-foreground">
-                  {p.commission_type === "flat"
-                    ? `${sym}${Number(p.commission_value).toFixed(2)} / ticket`
-                    : `${p.commission_value}% per ticket`}
-                  {" · "}
-                  <span className={p.status === "active" ? "text-emerald-400" : "text-muted-foreground"}>{p.status}</span>
-                </p>
-                {p.email ? (
-                  <p className="text-[11px] text-muted-foreground truncate" data-testid="promoter-email">{p.email}</p>
-                ) : editEmailId === p.id ? (
-                  <div className="mt-1.5 space-y-1.5">
-                    <Input
-                      type="email"
-                      placeholder="Promoter's account email"
-                      value={editEmail}
-                      onChange={(e) => { setEditEmail(e.target.value); setEditEmailErr(""); }}
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      aria-label={`Email for ${p.name}`}
-                      className={`h-9 ${editEmailErr ? "border-destructive" : ""}`}
-                    />
-                    {editEmailErr && <p className="text-[11px] text-destructive" role="alert">{editEmailErr}</p>}
-                    <div className="flex gap-2">
-                      <Button size="sm" className="h-8 rounded-lg flex-1" onClick={() => saveEmail(p)} disabled={savingEmail}>Save email</Button>
-                      <Button size="sm" variant="outline" className="h-8 rounded-lg" onClick={() => setEditEmailId(null)}>Cancel</Button>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="text-[11px] text-muted-foreground" data-testid="promoter-email">
-                    No account linked
-                    {" · "}
-                    <button
-                      onClick={() => { setEditEmailId(p.id); setEditEmail(""); setEditEmailErr(""); }}
-                      className="underline hover:text-foreground"
-                    >
-                      Add email
-                    </button>
-                  </p>
-                )}
-              </div>
-              <div className="flex gap-1 flex-shrink-0">
-                <button onClick={() => toggleStatus(p)} className="text-muted-foreground hover:text-foreground p-1" title="Enable/Disable">
-                  <Megaphone className="w-4 h-4" />
-                </button>
-                <button onClick={() => removePromoter(p)} className="text-muted-foreground hover:text-destructive p-1" title="Remove">
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-
-            <button
-              onClick={() => copyLink(p)}
-              className="w-full flex items-center gap-2 bg-secondary/50 border border-border rounded-lg px-3 py-2 text-xs text-left mb-3"
-            >
-              <span className={`font-mono text-muted-foreground flex-1 min-w-0 ${isShortUrl(promoterShareUrl(linkDomain, event, p)) ? "break-all" : "truncate"}`} data-testid="promoter-link">{displayUrl(promoterShareUrl(linkDomain, event, p))}</span>
-              {copiedCode === p.id ? <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" /> : <Copy className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />}
-            </button>
-
-            {editLinkId === p.id ? (
-              <div className="mb-3 space-y-2">
-                <Input
-                  placeholder="e.g. reframe"
-                  value={editLinkName}
+          <div>
+            <Input placeholder="Their DoorMan email (optional)" value={email} onChange={(e) => setEmail(e.target.value)}
+              autoCapitalize="none" autoCorrect="off" aria-label="Promoter email" className="h-11" />
+            <p className="text-[11px] text-muted-foreground mt-1">Only needed if you pay them a commission.</p>
+          </div>
+          <div>
+            {event.slug ? (
+              <div className={`flex items-center rounded-lg bg-secondary/50 border h-11 px-3 ${linkNameErr ? "border-destructive" : "border-border"}`}>
+                <span className="font-mono text-[12px] text-muted-foreground flex-shrink-0">{shortDomain}/e/{event.slug}/</span>
+                <input
+                  placeholder="name"
+                  value={linkName}
                   onChange={(e) => {
                     const v = e.target.value.toLowerCase();
-                    setEditLinkName(v);
-                    setEditLinkErr(checkLinkName(v, p.id));
+                    setLinkName(v);
+                    setLinkNameErr(checkLinkName(v));
                   }}
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   maxLength={30}
-                  aria-label={`Short link name for ${p.name}`}
-                  className={`h-9 ${editLinkErr ? "border-destructive" : ""}`}
+                  aria-label="Short link name"
+                  className="flex-1 min-w-0 bg-transparent outline-none font-mono text-[12px] placeholder:text-muted-foreground/50"
                 />
-                {editLinkErr
-                  ? <p className="text-[11px] text-destructive" role="alert">{editLinkErr}</p>
-                  : (
-                    <p className="text-[10px] text-muted-foreground leading-relaxed">
-                      {event.slug
-                        ? <>{LINK_NAME_HINT}. Leave empty to use the long link.{p.link_name ? " Changing it breaks the short link they already shared." : ""}</>
-                        : <>Short links also need a short link name for the event. Set it in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.</>}
+              </div>
+            ) : (
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                For short links like <span className="font-mono">{shortDomain}/e/your-event/name</span>, set a short link name for the event in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.
+              </p>
+            )}
+            {linkNameErr && <p className="text-[11px] text-destructive mt-1" role="alert">{linkNameErr}</p>}
+          </div>
+          <details className="text-sm" open={dtype !== "none"}>
+            <summary className="text-muted-foreground cursor-pointer select-none">Guest discount (optional)</summary>
+            <div className="flex gap-2 mt-2">
+              <select
+                value={dtype}
+                onChange={(e) => setDtype(e.target.value)}
+                aria-label="Discount type"
+                className="h-10 px-2 rounded-lg bg-secondary/50 border border-border text-sm flex-shrink-0"
+              >
+                <option value="none">No discount</option>
+                <option value="percent">% off</option>
+                <option value="flat">Flat off</option>
+              </select>
+              <Input type="number" placeholder={dtype === "percent" ? "e.g. 15" : dtype === "flat" ? `e.g. 5.00 (${sym})` : ""}
+                value={dvalue} onChange={(e) => setDvalue(e.target.value)} disabled={dtype === "none"} className="h-10 flex-1" />
+              <Input type="number" placeholder="Max (0=∞)" value={dmax} onChange={(e) => setDmax(e.target.value)}
+                disabled={dtype === "none"} className="h-10 w-24" />
+            </div>
+          </details>
+          <Button className="w-full h-11 rounded-xl font-semibold" onClick={addPromoter} disabled={saving || !name.trim() || cvalue === ""}>
+            {saving ? "Creating..." : "Create link"}
+          </Button>
+        </div>
+      )}
+
+      {/* Promoters, best sellers first */}
+      <div className="flex items-center justify-between mt-6 mb-2">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">Leaderboard</p>
+        {promoters.length > 1 && <p className="text-[11px] text-muted-foreground/70">by tickets sold</p>}
+      </div>
+      <div className="space-y-3">
+        {promoters.length === 0 && (
+          <p className="text-sm text-muted-foreground text-center py-6">No promoters yet. Add one to create their tracking link.</p>
+        )}
+        {promoters.map((p, i) => {
+          const sold = Number(p.tickets_sold || 0);
+          const clicks = Number(p.clicks || 0);
+          const owed = showsOwed(p);
+          const label = discountLabel(p, sym);
+          const rem = usesRemaining(p);
+          const used = Number(p.discount_used_count || 0);
+          const managing = manageId === p.id;
+          const url = promoterShareUrl(linkDomain, event, p);
+          const stats = [
+            { label: "Clicks", value: clicks.toLocaleString("en-GB") },
+            { label: "Sold", value: sold.toLocaleString("en-GB") },
+            { label: "Sales", value: money(p.total_sales) },
+            { label: "Conv.", value: conversion(sold, clicks), tone: "text-emerald-400" },
+          ];
+          if (owed) stats.push({ label: "Owed", value: money(p.commission_owed), tone: "text-amber-400" });
+          return (
+            <div key={p.id} className={`bg-card rounded-2xl border border-border p-4 ${p.status === "active" ? "" : "opacity-70"}`} data-testid="promoter-card">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-full grid place-items-center font-heading font-bold text-black flex-shrink-0"
+                  style={{ background: colorOf(p) }} aria-hidden="true">
+                  {(p.name || "?").trim().charAt(0).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <p className="font-heading font-semibold truncate">{p.name}</p>
+                    {sold > 0 && i < 3 && promoters.length > 1 && <span className="text-[10px] font-bold text-muted-foreground">#{i + 1}</span>}
+                    {p.status !== "active" && <span className="rounded-full bg-secondary text-[10px] px-2 py-0.5 text-muted-foreground">Paused</span>}
+                  </div>
+                  <p className="text-[12px] text-muted-foreground truncate">
+                    {Number(p.commission_value || 0) > 0
+                      ? (p.commission_type === "flat" ? `${money(p.commission_value)} per ticket` : `${p.commission_value}% per ticket`)
+                      : "No commission"}
+                  </p>
+                  {label && (
+                    <p className="text-[12px] text-emerald-400 truncate">
+                      {label} · {used} used{rem !== null ? `, ${rem} left` : ""}
                     </p>
                   )}
-                <div className="flex gap-2">
-                  <Button size="sm" className="h-9 rounded-lg flex-1" onClick={() => saveLinkName(p)} disabled={savingLink || !!editLinkErr}>Save</Button>
-                  <Button size="sm" variant="outline" className="h-9 rounded-lg" onClick={() => setEditLinkId(null)}>Cancel</Button>
                 </div>
+                <button
+                  onClick={() => copyLink(p)}
+                  className="h-9 px-3 rounded-xl bg-secondary hover:bg-secondary/80 text-[13px] font-semibold flex items-center gap-1.5 flex-shrink-0"
+                >
+                  {copiedCode === p.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedCode === p.id ? "Copied" : "Copy link"}
+                </button>
               </div>
-            ) : (
+              <p className={`font-mono text-[11px] text-muted-foreground mt-2 ${isShortUrl(url) ? "break-all" : "truncate"}`} data-testid="promoter-link">
+                {displayUrl(url)}
+              </p>
+
+              <div className={`grid gap-1.5 mt-3 ${stats.length === 5 ? "grid-cols-5" : "grid-cols-4"}`}>
+                {stats.map((s) => (
+                  <div key={s.label} className="rounded-xl bg-secondary/40 px-1 py-2 text-center min-w-0">
+                    <p className={`text-[14px] font-bold truncate ${s.tone || ""}`}>{s.value}</p>
+                    <p className="text-[9px] uppercase tracking-wider text-muted-foreground mt-0.5">{s.label}</p>
+                  </div>
+                ))}
+              </div>
+
               <button
-                onClick={() => startEditLink(p)}
-                className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground -mt-1.5 mb-3"
+                onClick={() => setManageId(managing ? null : p.id)}
+                aria-expanded={managing}
+                className="mt-3 w-full text-[13px] text-muted-foreground hover:text-foreground flex items-center justify-center gap-1"
               >
-                <Pencil className="w-3 h-3" /> {p.link_name ? "Edit short link name" : "Set short link name"}
+                {managing ? "Close" : "Manage"}
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${managing ? "rotate-180" : ""}`} />
               </button>
-            )}
 
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="bg-secondary/40 rounded-lg p-2">
-                <p className="text-sm font-bold">{Number(p.tickets_sold || 0)}</p>
-                <p className="text-[9px] text-muted-foreground uppercase">Sold</p>
-              </div>
-              <div className="bg-secondary/40 rounded-lg p-2">
-                <p className="text-sm font-bold">{sym}{Number(p.total_sales || 0).toFixed(0)}</p>
-                <p className="text-[9px] text-muted-foreground uppercase">Sales</p>
-              </div>
-              <div className="bg-secondary/40 rounded-lg p-2">
-                <p className="text-sm font-bold text-amber-400">{sym}{Number(p.commission_owed || 0).toFixed(2)}</p>
-                <p className="text-[9px] text-muted-foreground uppercase">Owed</p>
-              </div>
-            </div>
+              {managing && (
+                <div className="mt-2 pt-3 border-t border-border space-y-3">
+                  <p className="text-[12px] text-muted-foreground truncate" data-testid="promoter-email">
+                    {p.email ? <>Account: <span className="text-foreground/80">{p.email}</span></> : "No account linked"}
+                  </p>
 
-            <div className="mt-3 rounded-lg bg-secondary/40 border border-border/50 p-2.5 text-xs">
-              {(() => {
-                const label = discountLabel(p, sym);
-                const rem = usesRemaining(p);
-                const used = Number(p.discount_used_count || 0);
-                return (
-                  <>
-                    <div className="flex justify-between items-center">
-                      <span className="text-muted-foreground">Discount</span>
-                      <span className={label ? "font-medium text-emerald-400" : "text-muted-foreground"}>{label || "None"}</span>
-                    </div>
-                    {label && (
-                      <div className="flex justify-between items-center mt-1">
-                        <span className="text-muted-foreground">Used</span>
-                        <span className="font-medium">{used}{rem !== null ? ` · ${rem} left` : " · ∞"}</span>
+                  {editEmailId === p.id && (
+                    <div className="space-y-1.5">
+                      <Input
+                        type="email"
+                        placeholder="Promoter's account email"
+                        value={editEmail}
+                        onChange={(e) => { setEditEmail(e.target.value); setEditEmailErr(""); }}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        aria-label={`Email for ${p.name}`}
+                        className={`h-9 ${editEmailErr ? "border-destructive" : ""}`}
+                      />
+                      {editEmailErr && <p className="text-[11px] text-destructive" role="alert">{editEmailErr}</p>}
+                      <div className="flex gap-2">
+                        <Button size="sm" className="h-8 rounded-lg flex-1" onClick={() => saveEmail(p)} disabled={savingEmail}>Save email</Button>
+                        <Button size="sm" variant="outline" className="h-8 rounded-lg" onClick={() => setEditEmailId(null)}>Cancel</Button>
                       </div>
+                    </div>
+                  )}
+
+                  {editLinkId === p.id && (
+                    <div className="space-y-2">
+                      <Input
+                        placeholder="e.g. reframe"
+                        value={editLinkName}
+                        onChange={(e) => {
+                          const v = e.target.value.toLowerCase();
+                          setEditLinkName(v);
+                          setEditLinkErr(checkLinkName(v, p.id));
+                        }}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        maxLength={30}
+                        aria-label={`Short link name for ${p.name}`}
+                        className={`h-9 ${editLinkErr ? "border-destructive" : ""}`}
+                      />
+                      {editLinkErr
+                        ? <p className="text-[11px] text-destructive" role="alert">{editLinkErr}</p>
+                        : (
+                          <p className="text-[10px] text-muted-foreground leading-relaxed">
+                            {event.slug
+                              ? <>{LINK_NAME_HINT}. Leave empty to use the long link.{p.link_name ? " Changing it breaks the short link they already shared." : ""}</>
+                              : <>Short links also need a short link name for the event. Set it in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.</>}
+                          </p>
+                        )}
+                      <div className="flex gap-2">
+                        <Button size="sm" className="h-9 rounded-lg flex-1" onClick={() => saveLinkName(p)} disabled={savingLink || !!editLinkErr}>Save</Button>
+                        <Button size="sm" variant="outline" className="h-9 rounded-lg" onClick={() => setEditLinkId(null)}>Cancel</Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {editDiscountId === p.id && (
+                    <div className="space-y-2">
+                      <div className="flex gap-2">
+                        <select value={editDtype} onChange={(e) => setEditDtype(e.target.value)} aria-label="Discount type"
+                          className="h-9 px-2 rounded-lg bg-secondary/50 border border-border text-xs flex-shrink-0">
+                          <option value="none">No discount</option>
+                          <option value="percent">% off</option>
+                          <option value="flat">Flat off</option>
+                        </select>
+                        <Input type="number" placeholder={editDtype === "percent" ? "e.g. 15" : editDtype === "flat" ? `e.g. 5.00 (${sym})` : ""}
+                          value={editDvalue} onChange={(e) => setEditDvalue(e.target.value)} disabled={editDtype === "none"} className="h-9 flex-1" />
+                        <Input type="number" placeholder="Max (0=∞)" value={editDmax} onChange={(e) => setEditDmax(e.target.value)}
+                          disabled={editDtype === "none"} className="h-9 w-24" />
+                      </div>
+                      <div className="flex gap-2">
+                        <Button size="sm" className="h-9 rounded-lg flex-1" onClick={() => saveDiscount(p)}>Save</Button>
+                        <Button size="sm" variant="outline" className="h-9 rounded-lg" onClick={() => setEditDiscountId(null)}>Cancel</Button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2 text-[13px]">
+                    <button onClick={() => startEditLink(p)} className="h-10 rounded-xl bg-secondary/60 hover:bg-secondary flex items-center justify-center gap-1.5">
+                      <Pencil className="w-3.5 h-3.5" /> {p.link_name ? "Edit short link" : "Set short link"}
+                    </button>
+                    <button onClick={() => startEditDiscount(p)} className="h-10 rounded-xl bg-secondary/60 hover:bg-secondary">
+                      {label ? "Edit discount" : "Add discount"}
+                    </button>
+                    {!p.email && (
+                      <button onClick={() => { setEditEmailId(p.id); setEditEmail(""); setEditEmailErr(""); }}
+                        className="h-10 rounded-xl bg-secondary/60 hover:bg-secondary">
+                        Add email
+                      </button>
                     )}
-                  </>
-                );
-              })()}
+                    <Link to={`/promoter/${p.tracking_code}`} className="h-10 rounded-xl bg-secondary/60 hover:bg-secondary flex items-center justify-center gap-1.5">
+                      <ExternalLink className="w-3.5 h-3.5" /> Their dashboard
+                    </Link>
+                    <button onClick={() => toggleStatus(p)} className="h-10 rounded-xl bg-secondary/60 hover:bg-secondary flex items-center justify-center gap-1.5">
+                      {p.status === "active" ? <><Pause className="w-3.5 h-3.5" /> Pause link</> : <><Play className="w-3.5 h-3.5" /> Turn back on</>}
+                    </button>
+                    <button
+                      onClick={() => { if (window.confirm(`Remove ${p.name}? Their link stops working and their numbers are deleted.`)) removePromoter(p); }}
+                      className="h-10 rounded-xl bg-destructive/10 text-destructive hover:bg-destructive/20 flex items-center justify-center gap-1.5"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Remove
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-
-            {editDiscountId === p.id ? (
-              <div className="mt-2 space-y-2">
-                <div className="flex gap-2">
-                  <select value={editDtype} onChange={(e) => setEditDtype(e.target.value)} className="h-9 px-2 rounded-lg bg-secondary/50 border border-border text-xs flex-shrink-0">
-                    <option value="none">No discount</option>
-                    <option value="percent">% off</option>
-                    <option value="flat">Flat off</option>
-                  </select>
-                  <Input type="number" placeholder={editDtype === "percent" ? "e.g. 15" : editDtype === "flat" ? `e.g. 5.00 (${sym})` : ""} value={editDvalue} onChange={(e) => setEditDvalue(e.target.value)} disabled={editDtype === "none"} className="h-9 flex-1" />
-                  <Input type="number" placeholder="Max (0=∞)" value={editDmax} onChange={(e) => setEditDmax(e.target.value)} disabled={editDtype === "none"} className="h-9 w-24" />
-                </div>
-                <div className="flex gap-2">
-                  <Button size="sm" className="h-9 rounded-lg flex-1" onClick={() => saveDiscount(p)}>Save</Button>
-                  <Button size="sm" variant="outline" className="h-9 rounded-lg" onClick={() => setEditDiscountId(null)}>Cancel</Button>
-                </div>
-              </div>
-            ) : (
-              <Button variant="ghost" size="sm" className="w-full h-8 rounded-lg mt-2 text-xs" onClick={() => startEditDiscount(p)}>
-                Edit discount
-              </Button>
-            )}
-
-            <Link to={`/promoter/${p.tracking_code}`} className="flex items-center justify-center gap-1 text-[11px] text-muted-foreground hover:text-foreground mt-2">
-              <ExternalLink className="w-3 h-3" /> Promoter dashboard
-            </Link>
-          </div>
-        ))}
+          );
+        })}
       </div>
+
+      {/* Rarely changed: the domain the tracking links use */}
+      <details className="mt-6 rounded-2xl bg-secondary/20 border border-border/60 px-4 py-3 text-sm">
+        <summary className="text-muted-foreground cursor-pointer select-none">Link settings</summary>
+        <p className="text-[10px] text-muted-foreground uppercase tracking-wider mt-3 mb-1.5">Link domain</p>
+        <div className="flex gap-2">
+          <Input value={domainInput} onChange={(e) => setDomainInput(e.target.value)} placeholder="yourdomain.com" className="h-10" />
+          <Button size="sm" className="h-10 rounded-xl flex-shrink-0" onClick={saveDomain}>Save</Button>
+        </div>
+        <p className="text-[10px] text-muted-foreground mt-1.5 leading-relaxed">Tracking links use this domain. Set it to your live domain so guests land on the real app, and open it if installed.</p>
+      </details>
     </div>
   );
 }
