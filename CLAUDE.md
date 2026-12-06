@@ -60,6 +60,10 @@ src/
                      splash/status bar). Every export is a no-op or web fallback.
     appUrl.js        getLinkDomain/appBaseUrl/toAppPath: URLs that must never be
                      capacitor://localhost (auth emails, Stripe returns, share links)
+    shortLinks.js    THE link-form choice: eventShareUrl / promoterShareUrl give
+                     /e/<slug>[/<promoter name>] when the names are set, else the long
+                     /event/<id>[?ref=<code>] link; also name validation and the
+                     short-to-long redirect target. No imports (unit-tested as is).
   utils/index.ts     createPageUrl helper
   App.jsx            Router, auth gate, lazy-loaded routes
   main.jsx           Entry point
@@ -102,6 +106,7 @@ dev.sh               One-command local stack
 | `/` | Home | everyone |
 | `/create-event`, `/event/:id/edit` | CreateEvent, EditEvent | host |
 | `/event/:id` | EventDetails | guests, host |
+| `/e/:slug`, `/e/:slug/:name` | ShortLink (short event link and short promoter link; resolves through `resolve_short_link`, then replaces itself with `/event/:id[?ref=<tracking_code>]`) | everyone, no session needed |
 | `/event/:id/guestlist` | GuestlistManagement | host, co-hosts |
 | `/event/:id/checkout` | TicketCheckout | buyer |
 | `/event/:id/analytics` | EventAnalytics | host |
@@ -187,6 +192,12 @@ in Mailpit at http://127.0.0.1:54324.
 - **Money is integer minor units** everywhere except display.
 - **Phones are normalized** through `src/lib/phone.js` at the data-layer choke
   points. Matching elsewhere is exact string equality, so never bypass it.
+- **Event and promoter links come from `src/lib/shortLinks.js`.** A promoter
+  link is `/event/<id>?ref=<tracking_code>` (always valid) or, when the host set
+  `events.slug` and `promoters.link_name`, `/e/<slug>/<link_name>`. The short
+  form only redirects to the long one, so capture (`src/lib/promoterRef.js`) and
+  checkout attribution have one code path. `/e/*` is not in the
+  apple-app-site-association file: short links open in the browser, not the app.
 - **New features use one field name end-to-end.** The legacy-name mapping in
   `data.js` exists for old pages only; do not grow it.
 

@@ -50,6 +50,12 @@ const throwOn = (error) => {
   if (error) throw new Error(error.message || String(error));
 };
 
+// The web app can go live a moment before the database migration that adds a
+// column it reads (the two deploy separately). Postgres answers 42703 for a
+// column that does not exist yet; reads that name such a column retry once
+// without it (see fallbackSelect), so event pages never break in that window.
+const isMissingColumn = (error) => !!error && String(error.code) === "42703";
+
 // ---------------------------------------------------------------------------
 // Entity definitions: select shape, old<->new mapping, filter-key translation
 // ---------------------------------------------------------------------------
@@ -94,7 +100,7 @@ const ENTITIES = {
       description, entry_notes, instagram, is_public, discoverable, capacity,
       requests_open, plus_one_allowed, status, is_paid, currency, fee_mode,
       visibility, lineup_style, live_qr, hide_location_until_approved,
-      created_at, updated_at,
+      slug, created_at, updated_at,
       host:profiles!events_host_id_fkey(${PROFILE_JOIN}),
       co_host_rows:event_co_hosts(id, email, status, user_id,
         profile:profiles(full_name, avatar_url, email)),
@@ -157,6 +163,8 @@ const ENTITIES = {
         lineup_style: r.lineup_style,
         live_qr: r.live_qr,
         hide_location_until_approved: r.hide_location_until_approved,
+        // Short link name (/e/<slug>); null when the host has not set one.
+        slug: r.slug ?? null,
         business_id: r.business_id,
         host_id: r.host_id,
         host_email: r.host?.email ?? null,
@@ -183,6 +191,9 @@ const ENTITIES = {
       for (const k of ["business_id", "venue_lat", "venue_lng", "capacity", "date"]) {
         if (out[k] === "") out[k] = null;
       }
+      // Short link name: updates only (an event is created without one), stored
+      // lower case, "" clears it.
+      if (!isCreate && "slug" in obj) out.slug = String(obj.slug ?? "").trim().toLowerCase() || null;
       if ("cover_image" in obj) out.cover_image_url = obj.cover_image;
       if ("start_time" in obj) out.start_time = obj.start_time;
       if ("end_time" in obj) out.end_time = obj.end_time || null;
@@ -259,8 +270,10 @@ const ENTITIES = {
         "entry_notes, instagram, is_public, discoverable, capacity, requests_open, " +
         "plus_one_allowed, status, is_paid, currency, fee_mode, visibility, lineup_style, " +
         "live_qr, hide_location_until_approved, created_at, updated_at";
-      const { data: ev, error } = await supabase
-        .from("events").select(cols).eq("id", eventId).maybeSingle();
+      const read = (c) => supabase.from("events").select(c).eq("id", eventId).maybeSingle();
+      let { data: ev, error } = await read(`${cols}, slug`);
+      // Same guard as the entity read (see fallbackSelect below).
+      if (isMissingColumn(error)) ({ data: ev, error } = await read(cols));
       if (error) throw error;
       if (!ev) return null;
       const base = ENTITIES.Event.toApp({ ...ev, host: null, co_host_rows: [], dj_rows: [] });
@@ -654,6 +667,8 @@ const ENTITIES = {
         ? minorToMajor(r.commission_flat_minor)
         : Number(r.commission_percent ?? 0),
       tracking_code: r.tracking_code,
+      // Short link name (/e/<event slug>/<link_name>); null when not set.
+      link_name: r.link_name ?? null,
       status: r.status,
       tickets_sold: r.tickets_sold,
       total_sales: minorToMajor(r.total_sales_minor),
@@ -673,6 +688,12 @@ const ENTITIES = {
       for (const k of ["event_id", "name", "email", "status", "tracking_code",
         "commission_type", "discount_type", "discount_max_uses"]) {
         if (k in obj) out[k] = obj[k];
+      }
+      // Short link name: lower case; "" clears it. Left out of an insert when
+      // empty, so adding a promoter never depends on the column.
+      if ("link_name" in obj) {
+        const linkName = String(obj.link_name ?? "").trim().toLowerCase() || null;
+        if (linkName || !isCreate) out.link_name = linkName;
       }
       const ctype = obj.commission_type;
       if ("commission_value" in obj) {
@@ -836,6 +857,11 @@ function applySort(q, sort) {
   return q.order(col, { ascending: !desc });
 }
 
+// events.slug arrives with the short-links migration. Until that migration is
+// applied the Event read falls back to the same column list without it; a new
+// event never has a slug, so inserts always read back without it.
+ENTITIES.Event.fallbackSelect = ENTITIES.Event.select.replace(/\bslug,\s*/, "");
+
 // ---------------------------------------------------------------------------
 // Entity factory
 // ---------------------------------------------------------------------------
@@ -854,27 +880,38 @@ function makeEntity(name) {
       return data ? [{ ...data }] : [];
     }
 
-    let q = supabase.from(readTable).select(def.select);
+    // Resolve the filters once (filterKey may look an id up), then build the
+    // query from them; the build runs a second time only for fallbackSelect.
+    const filters = [];
     for (const [key, value] of Object.entries(query)) {
       let col = key;
       let val = value;
       if (def.filterKey) [col, val] = await def.filterKey(key, value);
-      if (val === null || val === undefined) {
-        if (col !== key) return []; // e.g. unknown email resolved to null
-        q = q.is(col, null);
-      } else if (typeof val === "object" && "$in" in val) {
-        q = q.in(col, val.$in);
-      } else {
-        q = q.eq(col, val);
-      }
+      if ((val === null || val === undefined) && col !== key) return []; // e.g. unknown email resolved to null
+      filters.push([col, val]);
     }
-    q = applySort(q, sort);
-    // range and limit together would both constrain the query ambiguously, so
-    // apply exactly one: a window [skip, skip+limit) when paging, otherwise a
-    // plain cap. (skip defaults the page size to 1000 when no limit is given.)
-    if (skip) q = q.range(skip, skip + (limit || 1000) - 1);
-    else if (limit) q = q.limit(limit);
-    const { data, error } = await q;
+    const run = (select) => {
+      /** @type {any} */
+      let q = supabase.from(readTable).select(select);
+      for (const [col, val] of filters) {
+        if (val === null || val === undefined) {
+          q = q.is(col, null);
+        } else if (typeof val === "object" && "$in" in val) {
+          q = q.in(col, val.$in);
+        } else {
+          q = q.eq(col, val);
+        }
+      }
+      q = applySort(q, sort);
+      // range and limit together would both constrain the query ambiguously, so
+      // apply exactly one: a window [skip, skip+limit) when paging, otherwise a
+      // plain cap. (skip defaults the page size to 1000 when no limit is given.)
+      if (skip) q = q.range(skip, skip + (limit || 1000) - 1);
+      else if (limit) q = q.limit(limit);
+      return q;
+    };
+    let { data, error } = await run(def.select);
+    if (def.fallbackSelect && isMissingColumn(error)) ({ data, error } = await run(def.fallbackSelect));
     throwOn(error);
     let rows = (data ?? []).map(def.toApp);
     if (def.hideRow) rows = rows.filter((row) => !def.hideRow(row));
@@ -934,7 +971,7 @@ function makeEntity(name) {
         return rows[0] ?? { id: data.id };
       }
       const { data, error } = await supabase
-        .from(def.table).insert(row).select(def.select).single();
+        .from(def.table).insert(row).select(def.fallbackSelect || def.select).single();
       throwOn(error);
       const mapped = def.toApp(data);
       if (def.afterWrite) await def.afterWrite(mapped.id, obj);
@@ -950,7 +987,7 @@ function makeEntity(name) {
         return ids.length ? runFilter({ id: { $in: ids } }) : [];
       }
       const { data, error } = await supabase
-        .from(def.table).insert(rows).select(def.select);
+        .from(def.table).insert(rows).select(def.fallbackSelect || def.select);
       throwOn(error);
       return (data ?? []).map(def.toApp);
     },
@@ -1005,7 +1042,7 @@ function makeEntity(name) {
   // standard CRUD and the mapping/RLS hooks handled above. Without this they
   // live on the raw def but never reach api.entities.<Name>.
   const RESERVED = new Set([
-    "table", "readTable", "select", "toApp", "fromApp", "enrich", "afterWrite",
+    "table", "readTable", "select", "fallbackSelect", "toApp", "fromApp", "enrich", "afterWrite",
     "filterKey", "hideRow", "hideBlocked", "create", "update", "delete",
   ]);
   for (const [key, fn] of Object.entries(def)) {
@@ -1773,6 +1810,24 @@ const safety = {
 // ---------------------------------------------------------------------------
 // App-wide settings readable with no session. One row; changed in SQL only.
 // ---------------------------------------------------------------------------
+// Short links (/e/<slug> and /e/<slug>/<promoter link name>). Public: works
+// signed out. Resolves to { event_id, tracking_code } (tracking_code is null
+// unless the name is an active promoter of that event), or null when the slug
+// is unknown. Throws on a network or server error so the page can offer a retry.
+const shortLinks = {
+  async resolve(slug, name) {
+    const { data, error } = await supabase.rpc("resolve_short_link", {
+      p_slug: String(slug ?? ""),
+      p_name: name ? String(name) : null,
+    });
+    throwOn(error);
+    const row = Array.isArray(data) ? data[0] : data;
+    return row?.event_id
+      ? { event_id: row.event_id, tracking_code: row.tracking_code || null }
+      : null;
+  },
+};
+
 const appConfig = {
   async iosMinVersion() {
     const { data, error } = await supabase.from("app_config").select("ios_min_version").maybeSingle();
@@ -1842,4 +1897,4 @@ const wallet = {
   },
 };
 
-export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet };
+export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks };

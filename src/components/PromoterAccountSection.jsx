@@ -5,6 +5,7 @@ import { api } from "@/api/data";
 import { Megaphone, Copy, Check, ExternalLink, Ticket, MousePointerClick, Wallet } from "lucide-react";
 import { getLinkDomain } from "@/lib/promoterRef";
 import { withPreviewVersion } from "@/lib/appUrl";
+import { displayUrl, isShortUrl, promoterShareUrl } from "@/lib/shortLinks";
 import { useToast } from "@/components/ui/use-toast";
 import CollapsibleSection from "@/components/CollapsibleSection";
 
@@ -48,8 +49,12 @@ export default function PromoterAccountSection({ email }) {
 
   function copyLink(p) {
     const ev = events[p.event_id];
-    const link = withPreviewVersion(`${getLinkDomain()}/event/${p.event_id}?ref=${p.tracking_code}`,
-      ev?.title, ev?.cover_image, ev?.description);
+    // Short link when the host set both names (kept clean, no ?v=); otherwise
+    // the long ?ref= link exactly as before.
+    const base = promoterShareUrl(getLinkDomain(), ev, p);
+    const link = isShortUrl(base)
+      ? base
+      : withPreviewVersion(base, ev?.title, ev?.cover_image, ev?.description);
     navigator.clipboard.writeText(link);
     setCopied(p.id);
     toast({ title: "Tracking link copied!" });
@@ -76,7 +81,7 @@ export default function PromoterAccountSection({ email }) {
           const event = events[p.event_id];
           const cur = String(event?.currency || "gbp").toLowerCase();
           const sym = currencySymbol(cur);
-          const link = `${getLinkDomain()}/event/${p.event_id}?ref=${p.tracking_code}`;
+          const link = promoterShareUrl(getLinkDomain(), event, p);
           return (
             <div key={p.id} className="bg-secondary/40 rounded-xl border border-border/50 p-3">
               <div className="flex items-start justify-between mb-2">
@@ -99,7 +104,7 @@ export default function PromoterAccountSection({ email }) {
                 onClick={() => copyLink(p)}
                 className="w-full flex items-center gap-2 bg-secondary/50 border border-border rounded-lg px-3 py-2 text-xs text-left mb-2"
               >
-                <span className="font-mono text-muted-foreground truncate flex-1">{link}</span>
+                <span className={`font-mono text-muted-foreground flex-1 min-w-0 ${isShortUrl(link) ? "break-all" : "truncate"}`}>{displayUrl(link)}</span>
                 {copied === p.id
                   ? <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
                   : <Copy className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />}

@@ -1447,5 +1447,243 @@ begin
   end;
   perform pg_temp.ok('guestlist view staff set matches is_event_staff; guests see only their own row');
 
+  -- ---- short links: events.slug, promoters.link_name, resolve_short_link ----
+  declare
+    v_sl_ev uuid;      -- alice's published event, slug 'white-party'
+    v_sl_other uuid;   -- alice's second published event
+    v_sl_draft uuid;   -- alice's draft event, slug 'secret-draft'
+    v_sl_p uuid;       -- active promoter, link name 'reframe'
+    v_sl_p2 uuid;      -- second promoter of the same event
+    v_sl_code text;
+    v_sl_row record;
+    v_sl_bad text;
+  begin
+    execute 'reset role';
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (alice, 'White Party', current_date + 30, '21:00', 'published', true)
+      returning id into v_sl_ev;
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (alice, 'Other Party', current_date + 31, '21:00', 'published', true)
+      returning id into v_sl_other;
+    insert into public.events (host_id, title, date, start_time, status)
+      values (alice, 'Secret Draft', current_date + 32, '21:00', 'draft')
+      returning id into v_sl_draft;
+
+    -- the manager sets the slug and the promoter link name through RLS
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.events set slug = 'white-party' where id = v_sl_ev;
+    update public.events set slug = 'secret-draft' where id = v_sl_draft;
+    if (select slug from public.events where id = v_sl_ev) is distinct from 'white-party' then
+      raise exception 'FAIL: manager could not set or read back events.slug';
+    end if;
+    insert into public.promoters (event_id, name, commission_percent, link_name)
+      values (v_sl_ev, 'Reframe', 10, 'reframe') returning id, tracking_code into v_sl_p, v_sl_code;
+    insert into public.promoters (event_id, name, commission_percent)
+      values (v_sl_ev, 'Second', 10) returning id into v_sl_p2;
+    update public.promoters set link_name = 'second' where id = v_sl_p2;
+    if (select link_name from public.promoters where id = v_sl_p2) is distinct from 'second' then
+      raise exception 'FAIL: manager could not update promoters.link_name';
+    end if;
+    perform pg_temp.ok('short links: a manager sets the event slug and promoter link names');
+
+    -- format: bad slugs and link names are refused by the check constraints
+    foreach v_sl_bad in array array['ab', 'White-Party', 'white party', '-white', 'white-',
+                                    'white--party', 'white_party', 'wh!te', repeat('a', 41), '']
+    loop
+      begin
+        update public.events set slug = v_sl_bad where id = v_sl_other;
+        raise exception 'FAIL: bad event slug "%" was accepted', v_sl_bad;
+      exception when check_violation then null;
+      end;
+    end loop;
+    foreach v_sl_bad in array array['a', 'ReFrame', 're frame', '-re', 're-', 're--frame',
+                                    're_frame', repeat('a', 31), '']
+    loop
+      begin
+        update public.promoters set link_name = v_sl_bad where id = v_sl_p2;
+        raise exception 'FAIL: bad promoter link name "%" was accepted', v_sl_bad;
+      exception when check_violation then null;
+      end;
+    end loop;
+    -- the limits themselves are allowed
+    update public.events set slug = repeat('a', 40) where id = v_sl_other;
+    update public.events set slug = 'abc' where id = v_sl_other;
+    update public.promoters set link_name = repeat('a', 30) where id = v_sl_p2;
+    update public.promoters set link_name = 'ab' where id = v_sl_p2;
+    update public.promoters set link_name = 'second' where id = v_sl_p2;
+    perform pg_temp.ok('short links: format checks refuse bad names and accept the limits');
+
+    -- uniqueness: a slug is unique across events, a link name inside one event
+    begin
+      update public.events set slug = 'white-party' where id = v_sl_other;
+      raise exception 'FAIL: duplicate event slug was accepted';
+    exception when unique_violation then null;
+    end;
+    begin
+      update public.promoters set link_name = 'reframe' where id = v_sl_p2;
+      raise exception 'FAIL: duplicate promoter link name in one event was accepted';
+    exception when unique_violation then null;
+    end;
+    begin
+      insert into public.promoters (event_id, name, commission_percent, link_name)
+        values (v_sl_ev, 'Copy', 10, 'reframe');
+      raise exception 'FAIL: duplicate promoter link name on insert was accepted';
+    exception when unique_violation then null;
+    end;
+    -- the same link name on a different event is fine
+    insert into public.promoters (event_id, name, commission_percent, link_name)
+      values (v_sl_other, 'Reframe', 10, 'reframe');
+    -- a name can be cleared, and many rows may have none
+    update public.promoters set link_name = null where id = v_sl_p2;
+    update public.events set slug = null where id = v_sl_other;
+    perform pg_temp.ok('short links: slug unique across events, link name unique per event');
+
+    -- a non-manager cannot set either field (RLS: no row matches)
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if public.is_event_manager(v_sl_ev) then
+      raise exception 'FAIL: test setup, bob must not manage the short-link event';
+    end if;
+    update public.events set slug = 'stolen' where id = v_sl_ev;
+    update public.events set slug = 'bobs-slug' where id = v_sl_other;
+    update public.promoters set link_name = 'stolen' where id = v_sl_p;
+    begin
+      insert into public.promoters (event_id, name, commission_percent, link_name)
+        values (v_sl_ev, 'Bob', 10, 'bob');
+      raise exception 'FAIL: non-manager inserted a promoter with a link name';
+    exception when insufficient_privilege then null;
+    end;
+    execute 'reset role';
+    if (select slug from public.events where id = v_sl_ev) <> 'white-party'
+       or (select slug from public.events where id = v_sl_other) is not null
+       or (select link_name from public.promoters where id = v_sl_p) <> 'reframe' then
+      raise exception 'FAIL: non-manager changed a slug or a link name';
+    end if;
+    -- anon cannot write either name. Whether the attempt is refused outright
+    -- (no table privilege) or matches no row (RLS) depends on the platform's
+    -- default privileges, so the assertion is on the result: nothing changed.
+    perform pg_temp.go_anon();
+    begin
+      update public.events set slug = 'anon-slug' where id = v_sl_ev;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      update public.promoters set link_name = 'anon' where id = v_sl_p;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      insert into public.promoters (event_id, name, commission_percent, link_name)
+        values (v_sl_ev, 'Anon', 10, 'anon');
+      raise exception 'FAIL: anon inserted a promoter';
+    exception when insufficient_privilege then null;
+    end;
+    execute 'reset role';
+    if (select slug from public.events where id = v_sl_ev) <> 'white-party'
+       or (select link_name from public.promoters where id = v_sl_p) <> 'reframe'
+       or exists (select 1 from public.promoters where event_id = v_sl_ev and name = 'Anon') then
+      raise exception 'FAIL: anon changed a slug or a link name';
+    end if;
+    perform pg_temp.go_anon();
+    perform pg_temp.ok('short links: non-managers and anon cannot set a slug or link name');
+
+    -- anon resolves: event + active promoter gives the tracking code
+    select * into v_sl_row from public.resolve_short_link('white-party', 'reframe');
+    if v_sl_row.event_id is distinct from v_sl_ev or v_sl_row.tracking_code is distinct from v_sl_code then
+      raise exception 'FAIL: anon resolve_short_link(slug, name) gave % / %', v_sl_row.event_id, v_sl_row.tracking_code;
+    end if;
+    -- case and surrounding spaces do not matter
+    select * into v_sl_row from public.resolve_short_link(' White-Party ', ' REFRAME ');
+    if v_sl_row.event_id is distinct from v_sl_ev or v_sl_row.tracking_code is distinct from v_sl_code then
+      raise exception 'FAIL: resolve_short_link is not case-insensitive';
+    end if;
+    -- event only
+    select * into v_sl_row from public.resolve_short_link('white-party');
+    if v_sl_row.event_id is distinct from v_sl_ev or v_sl_row.tracking_code is not null then
+      raise exception 'FAIL: resolve_short_link(slug) should give the event and no code';
+    end if;
+    -- unknown promoter name: the event, no code
+    select * into v_sl_row from public.resolve_short_link('white-party', 'nobody');
+    if v_sl_row.event_id is distinct from v_sl_ev or v_sl_row.tracking_code is not null then
+      raise exception 'FAIL: unknown promoter name should give the event and no code';
+    end if;
+    -- unknown slug, empty and null: no row
+    if exists (select 1 from public.resolve_short_link('no-such-party', 'reframe'))
+       or exists (select 1 from public.resolve_short_link('', 'reframe'))
+       or exists (select 1 from public.resolve_short_link(null, null)) then
+      raise exception 'FAIL: unknown/empty slug resolved to a row';
+    end if;
+    -- a draft event does not resolve for the public
+    if exists (select 1 from public.resolve_short_link('secret-draft')) then
+      raise exception 'FAIL: anon resolved a draft event by slug';
+    end if;
+    -- anon can read the slug of a published event (it is public), not promoters
+    if (select slug from public.events where id = v_sl_ev) <> 'white-party' then
+      raise exception 'FAIL: anon cannot read a published event slug';
+    end if;
+    -- anon sees no promoter row: either the read is refused (no table
+    -- privilege) or RLS returns nothing. Both keep the rows hidden.
+    begin
+      if exists (select 1 from public.promoters where event_id = v_sl_ev) then
+        raise exception 'FAIL: anon read promoters';
+      end if;
+    exception when insufficient_privilege then null;
+    end;
+    perform pg_temp.ok('short links: anon resolves slug and slug + name; unknown or draft gives no row');
+
+    -- a signed-in stranger: same public result, and no draft
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    select * into v_sl_row from public.resolve_short_link('white-party', 'reframe');
+    if v_sl_row.tracking_code is distinct from v_sl_code then
+      raise exception 'FAIL: signed-in guest could not resolve the short link';
+    end if;
+    if exists (select 1 from public.resolve_short_link('secret-draft')) then
+      raise exception 'FAIL: a non-manager resolved a draft event by slug';
+    end if;
+    -- the manager can open their own draft by its short link
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    if (select event_id from public.resolve_short_link('secret-draft')) is distinct from v_sl_draft then
+      raise exception 'FAIL: the manager could not resolve their own draft';
+    end if;
+
+    -- a disabled promoter: the event still resolves, without a code
+    update public.promoters set status = 'disabled' where id = v_sl_p;
+    perform pg_temp.go_anon();
+    select * into v_sl_row from public.resolve_short_link('white-party', 'reframe');
+    if v_sl_row.event_id is distinct from v_sl_ev or v_sl_row.tracking_code is not null then
+      raise exception 'FAIL: disabled promoter should resolve the event with no code';
+    end if;
+    -- a cancelled event stops resolving for the public
+    execute 'reset role';
+    update public.promoters set status = 'active' where id = v_sl_p;
+    update public.events set status = 'cancelled' where id = v_sl_ev;
+    perform pg_temp.go_anon();
+    if exists (select 1 from public.resolve_short_link('white-party', 'reframe')) then
+      raise exception 'FAIL: anon resolved a cancelled event by slug';
+    end if;
+    execute 'reset role';
+    update public.events set status = 'published' where id = v_sl_ev;
+    perform pg_temp.ok('short links: disabled promoter gives the event with no code; cancelled event gives no row');
+
+    -- the resolver never counts a click, and the long-link resolver still works
+    if (select clicks from public.promoters where id = v_sl_p) <> 0 then
+      raise exception 'FAIL: resolve_short_link changed the click count';
+    end if;
+    perform pg_temp.go_anon();
+    if (public.resolve_promoter_ref(v_sl_ev, v_sl_code, true) ->> 'valid')::boolean is not true then
+      raise exception 'FAIL: resolve_promoter_ref no longer accepts the tracking code';
+    end if;
+    execute 'reset role';
+    if (select clicks from public.promoters where id = v_sl_p) <> 1 then
+      raise exception 'FAIL: long-link click was not counted once';
+    end if;
+    perform pg_temp.ok('short links: resolver counts no click; the long-link resolver is unchanged');
+
+    -- These public events must not reach the later suites (the dashboard suite
+    -- checks which event Home suggests). Deleting them also frees the names.
+    delete from public.events where id in (v_sl_ev, v_sl_other, v_sl_draft);
+    if exists (select 1 from public.resolve_short_link('white-party')) then
+      raise exception 'FAIL: a deleted event still resolves by slug';
+    end if;
+  end;
+
   execute 'reset role';
 end $test$;

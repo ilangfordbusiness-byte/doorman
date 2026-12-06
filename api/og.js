@@ -9,6 +9,7 @@
 // user-agent match); people get the static shell from the CDN with no function
 // hop, which keeps first loads fast:
 //   /event/:id (+ promoter ?ref=)   event title, cover, description
+//   /e/:slug and /e/:slug/:name     the same card, for short links
 //   /invite/:code                   the invited event
 //   /event/:id/checkout (+ ?door=)  "Tickets · <event>"
 //   /pass/:id                       "Guest pass · <event>" (never the QR)
@@ -57,7 +58,14 @@ function dayLabel(date) {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 }
 
-async function fetchPreview({ type, id, code }) {
+// Short-link names are lower-case letters, digits and hyphens; anything else
+// is not a name and never reaches a query or a tag.
+const shortName = (v) => {
+  const s = String(v || "").trim().toLowerCase();
+  return /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s) && s.length <= 40 ? s : "";
+};
+
+async function fetchPreview({ type, id, code, slug }) {
   if (!SUPABASE_URL || !ANON) return null;
   const headers = { apikey: ANON, Authorization: `Bearer ${ANON}` };
   const rest = async (path) => {
@@ -81,6 +89,12 @@ async function fetchPreview({ type, id, code }) {
     // Event page, including promoter links (/event/:id?ref=...).
     if (type === "event" && id) {
       const ev = await getEvent(id);
+      return ev ? { title: ev.title, image: ev.cover_image_url, description: oneLine(ev.description) } : null;
+    }
+    // Short link (/e/:slug, /e/:slug/:name): the same card as the event page.
+    // The promoter name plays no part in the card.
+    if (type === "short" && slug) {
+      const ev = await rest(`events?slug=eq.${encodeURIComponent(slug)}&select=title,cover_image_url,description,date&limit=1`);
       return ev ? { title: ev.title, image: ev.cover_image_url, description: oneLine(ev.description) } : null;
     }
     // Private invite link.
@@ -185,6 +199,7 @@ const PATHS = {
   business: ({ id }) => `/b/${id}`,
   team: ({ id }) => `/business/${id}/invite`,
   dj: ({ id }) => `/dj/${id}`,
+  short: ({ slug, name }) => `/e/${slug}${name ? `/${name}` : ""}`,
 };
 
 export default async function handler(req, res) {
@@ -192,14 +207,16 @@ export default async function handler(req, res) {
   const type = url.searchParams.get("type");
   const id = url.searchParams.get("id");
   const code = url.searchParams.get("code");
-  const canonicalPath = (PATHS[type] || PATHS.event)({ id: id || "", code: code || "" });
+  const slug = shortName(url.searchParams.get("slug"));
+  const name = shortName(url.searchParams.get("name"));
+  const canonicalPath = (PATHS[type] || PATHS.event)({ id: id || "", code: code || "", slug, name });
 
   // The built SPA shell (with the correct hashed asset tags). Served statically;
   // /index.html is not rewritten to this function, so there's no loop.
   const host = req.headers["x-forwarded-host"] || req.headers.host || "thedoorman.app";
   const proto = req.headers["x-forwarded-proto"] || "https";
   // The shell and the preview data don't depend on each other: fetch both at once.
-  const previewPromise = fetchPreview({ type, id, code });
+  const previewPromise = fetchPreview({ type, id, code, slug });
   let html;
   try {
     const base = await fetch(`${proto}://${host}/index.html`);

@@ -57,6 +57,7 @@ const Unsubscribe = lazy(() => import('./pages/Unsubscribe'));
 const NativeReturn = lazy(() => import('./pages/NativeReturn'));
 const DoorLists = lazy(() => import('./pages/DoorLists'));
 const DoorListCheckIn = lazy(() => import('./pages/DoorListCheckIn'));
+const ShortLink = lazy(() => import('./pages/ShortLink'));
 
 const PageLoader = () => (
   <div className="fixed inset-0 flex items-center justify-center bg-background">
@@ -105,6 +106,21 @@ const AuthenticatedApp = () => {
   // Stripe redirects the iOS app's browser sheet here; it hands back to the app.
   if (pathname === '/native/return') {
     return <Suspense fallback={<PageLoader />}><NativeReturn /></Suspense>;
+  }
+
+  // Short links (/e/<event>, /e/<event>/<promoter>) need no session: the page
+  // looks the names up and replaces itself with the long /event/<id> link,
+  // which then goes through the normal gate below.
+  if (pathname === '/e' || pathname.startsWith('/e/')) {
+    return (
+      <Suspense fallback={<PageLoader />}>
+        <Routes>
+          <Route path="/e/:slug" element={<ShortLink />} />
+          <Route path="/e/:slug/:name" element={<ShortLink />} />
+          <Route path="*" element={<ShortLink />} />
+        </Routes>
+      </Suspense>
+    );
   }
 
   // Show loading spinner while checking app public settings or auth

@@ -29,6 +29,7 @@ import { lineupStyle } from "@/lib/lineupStyles";
 import EventJoinActions from "../components/EventJoinActions";
 import { captureRef, getLinkDomain, discountLabel, promoterDiscountActive } from "@/lib/promoterRef";
 import { withPreviewVersion } from "@/lib/appUrl";
+import { eventShareUrl, isShortUrl } from "@/lib/shortLinks";
 import { SignedOutTopBar, SignupBar } from "@/components/SignedOutPreview";
 import { queryClientInstance } from "@/lib/query-client";
 import HostEventView from "@/components/HostEventView";
@@ -335,9 +336,14 @@ export default function EventDetails() {
     const code = event.invite_code || inviteCode;
     // Versioned by what the link card shows, so an edited event gets a fresh
     // preview in chat apps instead of their cached one.
-    const url = withPreviewVersion(event.is_public
-      ? `${getLinkDomain()}/event/${event.id}`
-      : `${getLinkDomain()}/invite/${code}`, event.title, event.cover_image, event.description);
+    // An event with a short link name shares /e/<slug>, kept clean (no ?v=);
+    // without one it is the long /event/<id> link as before (eventShareUrl).
+    const eventUrl = eventShareUrl(getLinkDomain(), event);
+    const url = event.is_public && isShortUrl(eventUrl)
+      ? eventUrl
+      : withPreviewVersion(event.is_public
+        ? eventUrl
+        : `${getLinkDomain()}/invite/${code}`, event.title, event.cover_image, event.description);
     // Native share sheet in the iOS app, Web Share API elsewhere, clipboard
     // as the last resort (see shareUrl).
     const result = await shareUrl({ title: event.title, url });
