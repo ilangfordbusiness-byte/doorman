@@ -22,6 +22,7 @@ import { browserZone } from "@/lib/eventTime";
 import { COVERS } from "@/components/CoverPicker";
 import { uploadCoverPhoto } from "@/components/CoverPhotoUpload";
 import Avatar from "@/components/Avatar";
+import { promoterEmailError } from "@/lib/promoterEmail";
 
 // Create an event. Laid out like the invite being made: cover, name, then
 // When / Where / About rows that open in place; optional details as "+" chips;
@@ -72,6 +73,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
   const [pEmail, setPEmail] = useState("");
   const [pType, setPType] = useState("percent");
   const [pValue, setPValue] = useState("");
+  const [pError, setPError] = useState("");
 
   // Preselect the currency the host actually settles in (Stripe account
   // currency, else phone country). Runs once the profile/business is known and
@@ -91,8 +93,16 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
     if (error) setError("");
   }
 
+  // Returns true when the promoter was added to the list.
   function addPromoter() {
-    if (!pName.trim() || pValue === "") return;
+    if (!pName.trim() || pValue === "") return false;
+    // Same rule as the Promoters page: no email only with a commission of 0.
+    const problem = promoterEmailError(pEmail.trim().toLowerCase(), pValue);
+    if (problem) {
+      setPError(problem.inline);
+      return false;
+    }
+    setPError("");
     setPromoters((prev) => [...prev, {
       name: pName.trim(),
       email: pEmail.trim().toLowerCase(),
@@ -100,6 +110,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
       commission_value: Number(pValue),
     }]);
     setPName(""); setPEmail(""); setPValue("");
+    return true;
   }
 
   function removePromoter(i) {
@@ -599,7 +610,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
               {addingPromoter && (
                 <div className="mt-3 space-y-2">
                   <Input placeholder="Promoter name" value={pName} autoFocus onChange={(e) => setPName(e.target.value)} className="h-11 rounded-xl bg-background/60" />
-                  <Input placeholder="Email (optional)" value={pEmail} onChange={(e) => setPEmail(e.target.value)} className="h-11 rounded-xl bg-background/60" />
+                  <Input placeholder="Email (optional with 0 commission)" value={pEmail} onChange={(e) => { setPEmail(e.target.value); setPError(""); }} className="h-11 rounded-xl bg-background/60" />
                   <div className="flex gap-2">
                     <select value={pType} onChange={(e) => setPType(e.target.value)}
                       className="h-11 px-2 rounded-xl bg-background/60 border border-border text-sm flex-shrink-0">
@@ -607,12 +618,13 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
                       <option value="flat">Flat per ticket</option>
                     </select>
                     <Input type="number" placeholder={pType === "percent" ? "e.g. 10" : `e.g. 2.00 (${sym})`} value={pValue}
-                      onChange={(e) => setPValue(e.target.value)} className="h-11 flex-1 rounded-xl bg-background/60" />
+                      onChange={(e) => { setPValue(e.target.value); setPError(""); }} className="h-11 flex-1 rounded-xl bg-background/60" />
                   </div>
+                  {pError && <p className="text-xs text-destructive" role="alert">{pError}</p>}
                   <div className="flex gap-2">
-                    <Button type="button" variant="ghost" className="flex-1 h-11 rounded-xl" onClick={() => setAddingPromoter(false)}>Cancel</Button>
+                    <Button type="button" variant="ghost" className="flex-1 h-11 rounded-xl" onClick={() => { setPError(""); setAddingPromoter(false); }}>Cancel</Button>
                     <Button type="button" className="flex-1 h-11 rounded-xl" disabled={!pName.trim() || pValue === ""}
-                      onClick={() => { addPromoter(); setAddingPromoter(false); }}>Add promoter</Button>
+                      onClick={() => { if (addPromoter()) setAddingPromoter(false); }}>Add promoter</Button>
                   </div>
                 </div>
               )}
