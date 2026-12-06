@@ -124,7 +124,9 @@ supabase/
                      pushAudience.ts (who gets a push about one event: users with
                      a device and no guest-list entry for it; one SQL query,
                      `push_users_without_entry`),
-                     eventPushCopy.ts (the words of the new-event push)
+                     eventPushCopy.ts (the words of the new-event push),
+                     tierPushCopy.ts (the words of the new-tier push, and the
+                     price a buyer pays per `fee_mode`)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
   templates/         Branded auth emails (confirmation, recovery, email change);
                      links go to /auth/confirm on our domain, never *.supabase.co;
@@ -179,6 +181,8 @@ notifications (`notifyEventCreated`, `notifyEventUpdate`, `notifyChatMessage`,
 `sendEventReminders`, `sendNewEventsDigest` weekly on Thursdays),
 `notifyEventLive` (the new-event push: one push to every device when an
 event goes live; called by database triggers, see below),
+`notifyTierOpen` (the new-tier push: one push to people with no ticket when
+new tickets of a live event go on sale; called by a cron sweep, see below),
 `announcePush` (one-off push to every device, run by hand; dry run unless
 the body carries `confirm: "send"`),
 `unsubscribeEmail` (email opt-out, HMAC-token auth),
@@ -249,6 +253,35 @@ or to people in a block with the host. The title is the event name, the body
 is the date, time and venue, and the tap opens `/event/<id>`.
 `notifyEventCreated` is unchanged: it only emails the host. End-to-end check
 against a local stack: `node scripts/check-new-event-push.mjs`.
+
+New-tier push (`notifyTierOpen`, migration `20261214120000`): a tier "opens" the
+first time the public can buy it: open, `release_at` not in the future, a free
+seat (SQL function `tier_is_on_sale`, the rule of `reserve_tier_seats` and
+checkout), and paid and not a door tier (`tier_is_public_sale`). There are no
+tier triggers, because `release_at` passing writes nothing. The pg_cron job
+`sweep-tier-open-pushes` runs `sweep_tier_open_pushes()` each minute; it finds
+the tiers on public sale that have no row in `tier_open_pushes` (service-role
+only) and gives each its one decision, so every way a tier opens (added,
+reopened, more tickets, release time, door tier made public) has the same code
+and the push comes at most about a minute after. The row is the "exactly
+once": edits, off/on flips and retries send nothing. Only events where
+`event_is_live` is true are looked at; a tier of a private or draft event gets
+no row. Launch rule: an event's launch is the time of its row in
+`event_live_pushes`; a tier found on sale before that time + 10 minutes gets
+`launch` and never pushes (the new-event push covers it), and tiers of a live
+event with no launch row wait. Caps per event: 1 tier push in any 6 hours, 3 in
+total; a tier over a cap gets `capped` and never pushes. Tiers of one event
+found in the same sweep share one `batch_id`: one push. The sweep claims, then
+calls `notifyTierOpen` through pg_net with the batch; `take_tier_open_push`
+gives a batch out one time, and the function only sends: a failed send, or a
+function that is down, loses that push and never makes it late or double. Sent
+to users with a device and no held ticket for the event (entries `invited`,
+`approved`, `checked_in` take a user out; `requested` and `waitlist` users get
+it), less the host, banned accounts and blocks with the host. Title: the event
+name. Body: `New tickets on sale: <tier> · £25`, or `New tickets on sale from
+£25` for several tiers; the price is what the buyer pays (`fee_mode`, fee from
+`loadEventFee`). The tap opens `/event/<id>`. End-to-end check against a local
+stack: `node scripts/check-new-tier-push.mjs`.
 
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends
