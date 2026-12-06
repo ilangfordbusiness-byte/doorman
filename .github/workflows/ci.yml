@@ -3,11 +3,18 @@
 #   db   — boots the local Supabase stack in Docker and runs the three SQL
 #          suites exactly like `./dev.sh test` (fresh DB, all migrations applied).
 #   migrate — on pushes to main only, after app and db pass: applies new
-#          migrations to production with `supabase db push`. This replaces the
-#          Supabase GitHub integration's "Deploy to production", which always
-#          failed: it lowercases the [functions.*] keys in config.toml and then
-#          cannot find supabase/functions/sendneweventsdigest on Linux.
+#          migrations to production with `supabase db push`. If app or db did
+#          not pass, the job fails and says that nothing was applied.
 #          Edge functions are still deployed by hand.
+#
+# There is a second path to production. The Supabase GitHub integration
+# ("Supabase Preview" check, production branch `main`) also applies new
+# migrations on each push to main, about 30 seconds after the push and before
+# these jobs finish. It does not wait for the tests. Then it fails on the
+# function deploy step ("failed to bundle function"), so the check is red on
+# each commit. Since the migrate job got its token (PR #266) it has found
+# "Remote database is up to date" on each run. Use one path only: see the
+# "Supabase CLI and production migrations" section of CLAUDE.md.
 name: CI
 
 on:
@@ -19,6 +26,12 @@ concurrency:
   group: ci-${{ github.ref }}
   # Never cancel a run on main: it may be in the middle of `db push`.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # One CLI version for all jobs, and the same one as on your machine. The CLI
+  # version sets the Postgres image and its default privileges, so `latest`
+  # made CI and local runs disagree. To change it, see CLAUDE.md.
+  SUPABASE_CLI_VERSION: 3.5.0
 
 jobs:
   app:
@@ -43,16 +56,47 @@ jobs:
   db:
     name: SQL suites (rls, dashboard, storage)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: ${{ env.SUPABASE_CLI_VERSION }}
+      - run: supabase --version
       # A fresh `supabase start` applies every migration to an empty database,
       # which is what dev.sh's `db reset` gives you locally. Services the SQL
       # suites never touch are skipped to keep the boot short.
+      #
+      # The image registry sometimes refuses a pull ("Rate exceeded"), and the
+      # CLI can then leave a half-started container that holds port 54322.
+      # For a network or registry failure only: remove the containers, wait,
+      # and start again. Any other failure (for example a migration that does
+      # not apply) fails at once. The test step below is never retried.
       - name: Start Supabase stack
-        run: supabase start -x studio,imgproxy,edge-runtime,logflare,vector
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/supabase-start.log"
+          transient='rate exceeded|toomanyrequests|too many requests|rate limit|tls handshake timeout|i/o timeout|connection reset|unexpected eof|address already in use|port is already allocated'
+          attempts=4
+          for attempt in $(seq 1 "$attempts"); do
+            if supabase start -x studio,imgproxy,edge-runtime,logflare,vector 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -qiE "$transient" "$log"; then
+              echo "::error::supabase start failed, and not from a network or registry problem. No retry."
+              exit 1
+            fi
+            if [ "$attempt" -lt "$attempts" ]; then
+              pause=$((attempt * 30))
+              echo "::warning::supabase start failed from a network or registry problem (attempt $attempt of $attempts). Next attempt in ${pause}s."
+              supabase stop --no-backup || true
+              docker ps -aq --filter name=supabase_ | xargs -r docker rm -f -v || true
+              docker network rm supabase_network_doorman 2>/dev/null || true
+              sleep "$pause"
+            fi
+          done
+          echo "::error::supabase start failed $attempts times from a network or registry problem. Run the failed jobs again later."
+          exit 1
       - name: Run SQL suites
         run: |
           set -euo pipefail
@@ -69,7 +113,11 @@ jobs:
 
   migrate:
     name: apply migrations to production
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # `!cancelled()` makes this job run on main also when app or db failed.
+    # Its first step then fails with a clear message. Without it the job is
+    # only "skipped", which is easy to miss. "Re-run failed jobs" runs the
+    # failed job and then this job again.
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [app, db]
     runs-on: ubuntu-latest
     concurrency:
@@ -80,6 +128,38 @@ jobs:
       SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Never apply migrations when a check did not pass, for any cause.
+      - name: Stop if the checks did not pass
+        if: needs.app.result != 'success' || needs.db.result != 'success'
+        env:
+          APP_RESULT: ${{ needs.app.result }}
+          DB_RESULT: ${{ needs.db.result }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          files=$(git diff --name-only --diff-filter=A "$BEFORE" "$GITHUB_SHA" -- supabase/migrations 2>/dev/null || true)
+          {
+            echo "## This job did NOT apply migrations to production"
+            echo
+            echo "- lint / typecheck / build: \`$APP_RESULT\`"
+            echo "- SQL suites: \`$DB_RESULT\`"
+            echo
+            if [ -n "$files" ]; then
+              echo "Migration files in this push:"
+              echo
+              echo "$files" | sed 's/^/- `/; s/$/`/'
+            else
+              echo "This push adds no migration files."
+            fi
+            echo
+            echo "If the failure was not a real test failure, use \"Re-run failed jobs\"."
+            echo "This job then runs again after the checks pass. If the tests failed,"
+            echo "correct them in a new PR. The subsequent green run on main applies"
+            echo "all migrations that production does not have."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=Migrations not applied to production::app=$APP_RESULT, db=$DB_RESULT. Migration files in this push: ${files:-none}"
+          exit 1
       # The access token is the only secret. The CLI uses it to get a
       # short-lived database login from the Supabase API, so the database
       # password is not necessary.
@@ -91,8 +171,17 @@ jobs:
           fi
       - uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: ${{ env.SUPABASE_CLI_VERSION }}
       - name: Link production project
         run: supabase link --project-ref "$SUPABASE_PROJECT_REF"
       - name: Apply new migrations
-        run: supabase db push --linked --yes
+        run: |
+          set -o pipefail
+          supabase db push --linked --yes 2>&1 | tee "$RUNNER_TEMP/db-push.log"
+          {
+            echo "## Production migrations"
+            echo
+            echo '```'
+            grep -E "Applying migration|up to date|Finished supabase db push" "$RUNNER_TEMP/db-push.log" || echo "See the job log."
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

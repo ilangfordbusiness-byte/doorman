@@ -2071,6 +2071,76 @@ begin
       perform pg_temp.ok('promoter email: a NULL email matches no user');
     end;
 
+    -- ---- anon has no privilege on promoters, payouts, admin_audit_log ----
+    -- The assertions are on results (what anon holds, what anon gets back),
+    -- so they are the same for every platform default.
+    declare
+      v_tbl text;
+      v_priv text;
+      v_seen bigint;
+      v_payout uuid;
+      v_ref jsonb;
+    begin
+      execute 'reset role';
+      insert into public.payouts (user_id, role, amount_minor)
+        values (alice, 'host', 1000) returning id into v_payout;
+      foreach v_tbl in array array['promoters', 'payouts', 'admin_audit_log']
+      loop
+        execute 'reset role';
+        execute format('select count(*) from public.%I', v_tbl) into v_seen;
+        if v_seen = 0 then
+          raise exception 'FAIL: test setup, public.% must have a row', v_tbl;
+        end if;
+        foreach v_priv in array array['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+                                      'TRUNCATE', 'REFERENCES', 'TRIGGER']
+        loop
+          if has_table_privilege('anon', 'public.' || v_tbl, v_priv) then
+            raise exception 'FAIL: anon holds % on public.%', v_priv, v_tbl;
+          end if;
+        end loop;
+        if has_any_column_privilege('anon', 'public.' || v_tbl, 'SELECT, INSERT, UPDATE, REFERENCES') then
+          raise exception 'FAIL: anon holds a column privilege on public.%', v_tbl;
+        end if;
+        -- what anon gets back: no row
+        perform pg_temp.go_anon();
+        begin
+          execute format('select count(*) from public.%I', v_tbl) into v_seen;
+        exception when insufficient_privilege then
+          v_seen := 0;
+        end;
+        if v_seen <> 0 then
+          raise exception 'FAIL: anon saw % row(s) of public.%', v_seen, v_tbl;
+        end if;
+      end loop;
+      perform pg_temp.ok('anon holds no privilege on promoters, payouts, admin_audit_log and sees no row');
+
+      -- signed-out promoter attribution still works: both resolvers read
+      -- promoters as their owner, not as anon
+      perform pg_temp.go_anon();
+      if (select tracking_code from public.resolve_short_link('white-party', 'reframe'))
+         is distinct from v_sl_code then
+        raise exception 'FAIL: anon resolve_short_link no longer gives the tracking code';
+      end if;
+      v_ref := public.resolve_promoter_ref(v_sl_ev, v_sl_code, false);
+      if (v_ref ->> 'valid')::boolean is not true
+         or v_ref -> 'promoter' ->> 'tracking_code' is distinct from v_sl_code then
+        raise exception 'FAIL: anon resolve_promoter_ref no longer gives the promoter: %', v_ref;
+      end if;
+      execute 'reset role';
+      if (select clicks from public.promoters where id = v_sl_p) <> 1 then
+        raise exception 'FAIL: a resolve without count_click changed the click count';
+      end if;
+      -- a click from a signed-out visitor is still counted
+      perform pg_temp.go_anon();
+      perform public.resolve_promoter_ref(v_sl_ev, v_sl_code, true);
+      execute 'reset role';
+      if (select clicks from public.promoters where id = v_sl_p) <> 2 then
+        raise exception 'FAIL: an anon click was not counted';
+      end if;
+      delete from public.payouts where id = v_payout;
+      perform pg_temp.ok('anon still resolves promoter links and clicks are counted');
+    end;
+
     -- These public events must not reach the later suites (the dashboard suite
     -- checks which event Home suggests). Deleting them also frees the names.
     delete from public.events where id in (v_sl_ev, v_sl_other, v_sl_draft);
