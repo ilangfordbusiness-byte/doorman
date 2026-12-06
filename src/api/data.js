@@ -1963,8 +1963,8 @@ const wallet = {
 // ---------------------------------------------------------------------------
 // Door scanner links: a link that opens the door scanner for one event with no
 // account (edge functions doorLinks and validateQR). list/create/revoke are
-// for the event's managers. info and scan work signed out: the token is the
-// permission, and scan sends it in the x-door-link header.
+// for the event's managers. info works signed out: the token is the
+// permission. Scanning with a link is doorScan.send, below.
 // ---------------------------------------------------------------------------
 const doorLinks = {
   async list(eventId) {
@@ -1985,13 +1985,6 @@ const doorLinks = {
     const { data } = await invokeAsDoorLink("doorLinks", { body: { action: "info", token } });
     return data;
   },
-  // validateQR as the link: the token goes in the x-door-link header. A link
-  // that is off answers 401/403 with { link_state, error }, and too many
-  // requests answer 429 with { rate_limited, error }: both come back as data,
-  // so the scanner can show the right screen.
-  scan(token, body) {
-    return invokeAsDoorLink("validateQR", { body: body ?? {}, headers: { "x-door-link": token } });
-  },
 };
 
 // Call an edge function as a link holder. Resolves to { data } like
@@ -2010,4 +2003,32 @@ async function invokeAsDoorLink(name, options) {
   throw new Error(error.message);
 }
 
-export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks, doorLinks };
+// ---------------------------------------------------------------------------
+// Door scanners: one validateQR request with nothing decided here. Resolves to
+// { status, data, retryAfter } for every HTTP answer (data is the JSON body, or
+// null when there is none) and throws when no answer came back (no network,
+// aborted, a body that is not JSON). lib/scanRequest.js decides what is
+// retried and what the scanner shows. `doorLinkToken` makes it a scanner-link
+// request (x-door-link header); without it the signed-in session is used.
+// ---------------------------------------------------------------------------
+const doorScan = {
+  async send(body, { doorLinkToken = null, signal = undefined } = {}) {
+    const { data, error } = await supabase.functions.invoke("validateQR", {
+      body: body ?? {},
+      signal,
+      ...(doorLinkToken ? { headers: { "x-door-link": doorLinkToken } } : {}),
+    });
+    if (!error) return { status: 200, data: data && typeof data === "object" ? data : null, retryAfter: null };
+    // FunctionsHttpError and FunctionsRelayError carry the Response.
+    const res = error.context;
+    if (!res || typeof res.status !== "number") throw new Error(error.message);
+    let parsed = null;
+    try {
+      parsed = await res.json();
+    } catch { /* empty or not JSON */ }
+    const retryAfter = Number(res.headers?.get?.("Retry-After"));
+    return { status: res.status, data: parsed, retryAfter: Number.isFinite(retryAfter) ? retryAfter : null };
+  },
+};
+
+export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks, doorLinks, doorScan };
