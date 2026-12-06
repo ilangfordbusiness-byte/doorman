@@ -9,8 +9,9 @@ import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from "./client";
 const normalizePhone = async (v) => (await import("@/lib/phone")).normalizePhone(v);
 import { appBaseUrl } from "@/lib/appUrl";
 import {
-  isNative, openInAppBrowser, onBrowserFinished, appleAuthorize, NATIVE_AUTH_CALLBACK,
+  isNative, openInAppBrowser, onBrowserFinished, appleAuthorize, NATIVE_AUTH_CALLBACK, authStorage,
 } from "@/lib/native";
+import { BINDING_FIELD, createBinding, loadBinding, clearBinding } from "@/lib/signupBinding";
 import { getStoredPushToken, setStoredPushToken, clearStoredPushToken } from "@/lib/pushToken";
 
 // ---------------------------------------------------------------------------
@@ -32,6 +33,13 @@ supabase.auth.onAuthStateChange((_event, session) => {
 });
 
 const emailToId = new Map();
+
+// Where the sign-up secret lives until the confirmation link comes back:
+// Preferences in the iOS app (the WebView's own storage can be evicted),
+// localStorage on the web.
+function bindingStorage() {
+  return isNative() ? authStorage : window.localStorage;
+}
 
 async function resolveUserId(email) {
   if (!email) return null;
@@ -1266,14 +1274,19 @@ const auth = {
   // confirms their email — so it's collected on first sign-in by the gate.
   async signUp(email, password, fullName, extra = {}) {
     const phone = extra.phone ? await normalizePhone(extra.phone) : undefined;
+    const cleanEmail = String(email).trim().toLowerCase();
+    // Ties the password to this browser or app: the confirmation link keeps
+    // it only when it is opened here (see lib/signupBinding.js).
+    const binding = await createBinding(bindingStorage(), cleanEmail);
     const { data, error } = await supabase.auth.signUp({
-      email: String(email).trim().toLowerCase(),
+      email: cleanEmail,
       password,
       options: {
         data: {
           full_name: fullName,
           phone,
           instagram: extra.instagram || undefined,
+          [BINDING_FIELD]: binding || undefined,
         },
         // Return to the page the user signed up from (e.g. an event page with
         // a promoter ?ref=), not the bare homepage. Built on the public site
@@ -1311,6 +1324,50 @@ const auth = {
   async verifyEmailToken(tokenHash, type) {
     const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
     throwOn(error);
+  },
+  // Completes a sign-up confirmation link. The database removes the password
+  // that was typed at sign-up unless this browser shows the secret it made
+  // then, so a link opened anywhere else ends with passwordRequired = true and
+  // the page asks for a password. startedHere says whether this browser
+  // started a sign-up at all (it only changes the wording of that page).
+  async confirmSignup(tokenHash) {
+    const store = bindingStorage();
+    const binding = await loadBinding(store);
+    if (binding) {
+      // Best effort: without it the confirmation still works and still is
+      // safe; the password is just not kept.
+      await supabase.rpc("arm_signup_confirmation", {
+        p_token_hash: tokenHash, p_secret: binding.secret,
+      }).then(() => {}, () => {});
+    }
+    const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: "signup" });
+    throwOn(error);
+    await clearBinding(store);
+    const passwordRequired = await auth.passwordRequired();
+    const confirmedEmail = String(data?.user?.email || "").toLowerCase();
+    return { passwordRequired, startedHere: !!binding && binding.email === confirmedEmail };
+  },
+  // True when this browser is signed in to the account that asked for the
+  // email change behind this link. Anything else (no session, another
+  // account, a failed check) is false, and the link is then not verified.
+  async emailChangeIsMine(tokenHash) {
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) return false;
+    const { data: mine, error } = await supabase.rpc("email_change_is_mine", { p_token_hash: tokenHash });
+    return !error && mine === true;
+  },
+  // True while the signed-in account has no password of its own choosing:
+  // its email was confirmed away from where the sign-up started. Accounts
+  // that signed in with Google or Apple are never asked.
+  async passwordRequired() {
+    const { data } = await supabase.auth.getSession();
+    const user = data.session?.user;
+    if (!user) return false;
+    const providers = user.app_metadata?.providers || [];
+    if (providers.some((p) => p !== "email")) return false;
+    const { data: required, error } = await supabase.rpc("signup_password_required");
+    if (error) return false;
+    return required === true;
   },
   async updatePassword(newPassword) {
     const { error } = await supabase.auth.updateUser({ password: newPassword });

@@ -79,6 +79,11 @@ with it.
   only writer; the `events_guard_fee` trigger keeps the columns unchanged for
   client roles even if a grant is added by mistake. Never grant insert or
   update on these columns to `authenticated`.
+- **An address is owned by whoever proves it.** A password (or any profile
+  detail) sent with an email sign-up is not trusted until the address is
+  confirmed by the same browser that sent it; the triggers on `auth.users`
+  remove it otherwise. `signup_claims` holds that state and no client role can
+  read or write it.
 - **`event_door_links` is service-role only** (no grants, no policies): its
   `token` is the whole permission to scan an event's tickets. Only the
   `doorLinks` and `validateQR` edge functions read it. The token travels in
