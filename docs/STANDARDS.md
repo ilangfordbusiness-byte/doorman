@@ -79,7 +79,9 @@ with it.
   (`verify_jwt = false` in `supabase/config.toml`).
 - New tables in a migration get **no privileges by default** — grants must be
   explicit (see the baseline grants section of the RLS migration), including
-  `service_role`.
+  `service_role`. Do not rely on that default for `anon`: it changes with the
+  Supabase CLI and platform version. Start a new table's migration with
+  `revoke all on <table> from anon, authenticated`, then grant.
 
 ## Data conventions
 

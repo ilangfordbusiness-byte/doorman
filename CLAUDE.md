@@ -175,6 +175,33 @@ Requires Docker and the Supabase CLI. Local sign-in uses the dev password form
 with `demo@doorman.dev` / `demopass123` (created by `dev.sh`). Local emails land
 in Mailpit at http://127.0.0.1:54324.
 
+### Supabase CLI and production migrations
+
+- **CI uses Supabase CLI 3.5.0**, set one time as `SUPABASE_CLI_VERSION` in
+  `.github/workflows/ci.yml`. Use the same version on your machine
+  (`supabase --version`; `brew upgrade supabase/tap/supabase`). The CLI version
+  sets the Postgres image and the default table privileges of `anon`, so a
+  different local version can pass a SQL test that fails in CI, or the reverse.
+- To change the version: get the release number from
+  `gh api repos/supabase/cli/releases/latest --jq .tag_name`, set
+  `SUPABASE_CLI_VERSION` (no `v`), update this section, and upgrade your local
+  CLI to the same version in the same PR. Never go back to `latest`.
+- SQL tests assert on results (the rows a role gets, `has_table_privilege`),
+  not on whether a statement raises a privilege error. A new table's migration
+  starts with `revoke all on <table> from anon, authenticated` and then grants
+  only what is necessary, as the door-list and push-device migrations do.
+- **Two things can apply migrations to production.** The CI `migrate` job
+  (`supabase db push`, after the tests pass), and the Supabase GitHub
+  integration (the "Supabase Preview" check; production branch `main`), which
+  applies them about 30 seconds after each push to `main` and does not wait
+  for the tests. Thus a red CI run does not mean a migration is not in
+  production. Until the integration is switched off in the Supabase dashboard
+  (Project Settings > Integrations > GitHub), treat a merge to `main` as an
+  immediate production migration.
+- If `app` or `db` fails on `main`, the `migrate` job fails with a summary of
+  the migration files it did not apply. Use "Re-run failed jobs" for a
+  failure that is not a real test failure; `migrate` then runs after the checks.
+
 ### Rules of thumb (details in the standards)
 
 - **Pages never call Supabase directly.** Go through `api` from `src/api/data.js`.
@@ -210,7 +237,8 @@ in Mailpit at http://127.0.0.1:54324.
 - Conventional-commit titles scoped by feature area, for example
   `feat(tickets): ...`, `fix(whos-going): ...`. Open a PR for every change.
 - Migrations and the code that uses them ship in the same PR. The CI `migrate`
-  job applies them to production after merge to `main`; edge functions are
+  job applies them to production after merge to `main` (see "Supabase CLI and
+  production migrations" above for the second path); edge functions are
   still deployed by hand.
 - UI changes get a real browser pass before merging. Passing the API layer does
   not prove buttons are wired to it.
