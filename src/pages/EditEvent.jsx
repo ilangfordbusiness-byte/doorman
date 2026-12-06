@@ -19,6 +19,8 @@ import LoadingSpinner from "../components/LoadingSpinner";
 import TicketingPanel from "../components/TicketingPanel";
 import { useStripeStatus } from "@/hooks/useStripeStatus";
 import { useBusinessStripeStatus } from "@/hooks/useBusinessStripeStatus";
+import { getLinkDomain } from "@/lib/appUrl";
+import { cleanName, eventSlugError, isNameTakenError, isNameFormatError, EVENT_SLUG_HINT, NAME_TAKEN } from "@/lib/shortLinks";
 
 export default function EditEvent() {
   const { id } = useParams();
@@ -32,6 +34,10 @@ export default function EditEvent() {
   const [coverId, setCoverId] = useState("");
   const [coverPreview, setCoverPreview] = useState(null);
   const [original, setOriginal] = useState(null);
+  // Short link name (/e/<slug>). Kept out of `form` so it is only sent when
+  // the host changes it.
+  const [slug, setSlug] = useState("");
+  const [slugError, setSlugError] = useState("");
   // Payout-readiness for the ticketing panel: business events route through the
   // business account (or its owner, per stripe_mode); personal events through
   // the host's own account. Server enforces the same rule on tier creation.
@@ -79,6 +85,7 @@ export default function EditEvent() {
       if (!evt.can_manage) return navigate(`/event/${id}`);
 
       setOriginal(evt);
+      setSlug(evt.slug || "");
 
       // Parse cover
       if (evt.cover_image?.startsWith("__cover__")) {
@@ -142,6 +149,14 @@ export default function EditEvent() {
       return;
     }
 
+    const newSlug = cleanName(slug);
+    const slugChanged = newSlug !== (original?.slug || "");
+    if (slugChanged && eventSlugError(newSlug)) {
+      setSlugError(EVENT_SLUG_HINT);
+      setError("Please fix the short link name.");
+      return;
+    }
+
     setSaving(true);
     let cover_image = "";
 
@@ -151,12 +166,29 @@ export default function EditEvent() {
       cover_image = coverPreview;
     }
 
-    await api.entities.Event.update(id, {
-      ...form,
-      instagram: form.instagram.trim().replace(/^@/, ""),
-      cover_image,
-      capacity: form.capacity ? Number(form.capacity) : null,
-    });
+    try {
+      await api.entities.Event.update(id, {
+        ...form,
+        instagram: form.instagram.trim().replace(/^@/, ""),
+        cover_image,
+        capacity: form.capacity ? Number(form.capacity) : null,
+        ...(slugChanged ? { slug: newSlug } : {}),
+      });
+    } catch (e) {
+      // The database has the last word on the short link name (unique across
+      // all events). Nothing was saved: keep the form open with the reason.
+      setSaving(false);
+      if (isNameTakenError(e)) {
+        setSlugError(NAME_TAKEN);
+        setError("That short link name is taken. Choose another one.");
+      } else if (isNameFormatError(e)) {
+        setSlugError(EVENT_SLUG_HINT);
+        setError("Please fix the short link name.");
+      } else {
+        setError("Couldn't save your changes. Please try again.");
+      }
+      return;
+    }
 
     // Switched a free event from private → public: auto-approve pending requests
     if (!form.is_paid && form.is_public && original && !original.is_public) {
@@ -213,6 +245,33 @@ export default function EditEvent() {
         <div>
           <Label className="text-xs text-muted-foreground uppercase tracking-wider mb-1.5 block">Event Name <span className="text-destructive">*</span></Label>
           <Input value={form.title} onChange={(e) => updateForm("title", e.target.value)} className="bg-secondary/50 border-border h-12 rounded-xl font-medium" />
+        </div>
+
+        {/* Short link name */}
+        <div>
+          <Label htmlFor="event-slug" className="text-xs text-muted-foreground uppercase tracking-wider mb-1.5 block">Short link (optional)</Label>
+          <div className={`flex items-center bg-secondary/50 border rounded-xl h-12 overflow-hidden ${slugError ? "border-destructive" : "border-border"}`}>
+            <span className="pl-3 text-sm text-muted-foreground whitespace-nowrap select-none">{getLinkDomain().replace(/^https?:\/\//, "")}/e/</span>
+            <input
+              id="event-slug"
+              value={slug}
+              onChange={(e) => {
+                const v = e.target.value.toLowerCase();
+                setSlug(v);
+                setSlugError(eventSlugError(v));
+                if (error) setError("");
+              }}
+              placeholder="white-party"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              maxLength={40}
+              className="flex-1 min-w-0 h-full bg-transparent pr-3 text-sm font-medium outline-none placeholder:text-muted-foreground/50"
+            />
+          </div>
+          {slugError
+            ? <p className="text-xs text-destructive mt-1.5" role="alert">{slugError}</p>
+            : <p className="text-xs text-muted-foreground mt-1.5">{EVENT_SLUG_HINT}. Share and promoter links use it when set.{original?.slug ? " Changing it breaks short links you already shared." : ""}</p>}
         </div>
 
         <div className="grid grid-cols-3 gap-3">

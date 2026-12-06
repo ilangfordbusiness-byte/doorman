@@ -2,7 +2,7 @@ import { currencySymbol } from "@/lib/money";
 import { useState, useEffect } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { api } from "@/api/data";
-import { ArrowLeft, Plus, Copy, Check, Trash2, ExternalLink, Megaphone } from "lucide-react";
+import { ArrowLeft, Plus, Copy, Check, Trash2, ExternalLink, Megaphone, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import HomeButton from "@/components/HomeButton";
 import { Input } from "@/components/ui/input";
@@ -10,6 +10,7 @@ import { useToast } from "@/components/ui/use-toast";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import { getLinkDomain, setLinkDomain as persistLinkDomain, discountLabel, usesRemaining } from "@/lib/promoterRef";
 import { withPreviewVersion } from "@/lib/appUrl";
+import { cleanName, linkNameError, isNameTakenError, isNameFormatError, isShortUrl, displayUrl, promoterShareUrl, LINK_NAME_HINT, NAME_TAKEN } from "@/lib/shortLinks";
 
 export default function PromoterPanel() {
   const { id } = useParams();
@@ -33,6 +34,13 @@ export default function PromoterPanel() {
   const [editDtype, setEditDtype] = useState("none");
   const [editDvalue, setEditDvalue] = useState("");
   const [editDmax, setEditDmax] = useState("");
+  // Short link name (/e/<event slug>/<link name>): on add, and edited per promoter.
+  const [linkName, setLinkName] = useState("");
+  const [linkNameErr, setLinkNameErr] = useState("");
+  const [editLinkId, setEditLinkId] = useState(null);
+  const [editLinkName, setEditLinkName] = useState("");
+  const [editLinkErr, setEditLinkErr] = useState("");
+  const [savingLink, setSavingLink] = useState(false);
 
   useEffect(() => { load(); }, [id]);
 
@@ -53,8 +61,29 @@ export default function PromoterPanel() {
     }
   }
 
+  // "" when the name is free and well formed (or empty), else the message.
+  // The database enforces both again; this is the answer before the save.
+  function checkLinkName(raw, exceptId) {
+    const v = cleanName(raw);
+    const bad = linkNameError(v);
+    if (bad) return bad;
+    if (v && promoters.some((p) => p.id !== exceptId && cleanName(p.link_name) === v)) return NAME_TAKEN;
+    return "";
+  }
+
+  function linkSaveError(e) {
+    if (isNameTakenError(e)) return NAME_TAKEN;
+    if (isNameFormatError(e)) return LINK_NAME_HINT;
+    return "";
+  }
+
   async function addPromoter() {
     if (!name.trim() || cvalue === "") return;
+    const nameProblem = checkLinkName(linkName);
+    if (nameProblem) {
+      setLinkNameErr(nameProblem);
+      return;
+    }
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       toast({ title: "Promoter email required", description: "Enter the email they use for their DoorMan account.", variant: "destructive" });
@@ -70,6 +99,7 @@ export default function PromoterPanel() {
         commission_type: ctype,
         commission_value: Number(cvalue),
         tracking_code: code,
+        link_name: cleanName(linkName),
         status: "active",
         tickets_sold: 0,
         total_sales: 0,
@@ -82,10 +112,13 @@ export default function PromoterPanel() {
         discount_given: 0,
       });
       setName(""); setEmail(""); setCvalue(""); setDtype("none"); setDvalue(""); setDmax("");
+      setLinkName(""); setLinkNameErr("");
       toast({ title: "Promoter added!" });
       load();
-    } catch {
-      toast({ title: "Could not add promoter", variant: "destructive" });
+    } catch (e) {
+      const problem = linkSaveError(e);
+      if (problem) setLinkNameErr(problem);
+      toast({ title: "Could not add promoter", description: problem || undefined, variant: "destructive" });
     }
     setSaving(false);
   }
@@ -114,6 +147,30 @@ export default function PromoterPanel() {
     load();
   }
 
+  function startEditLink(p) {
+    setEditLinkId(p.id);
+    setEditLinkName(p.link_name || "");
+    setEditLinkErr("");
+  }
+
+  async function saveLinkName(p) {
+    const problem = checkLinkName(editLinkName, p.id);
+    if (problem) {
+      setEditLinkErr(problem);
+      return;
+    }
+    setSavingLink(true);
+    try {
+      await api.entities.Promoter.update(p.id, { link_name: cleanName(editLinkName) });
+      toast({ title: cleanName(editLinkName) ? "Link name saved" : "Link name removed" });
+      setEditLinkId(null);
+      load();
+    } catch (e) {
+      setEditLinkErr(linkSaveError(e) || "Couldn't save. Please try again.");
+    }
+    setSavingLink(false);
+  }
+
   function startEditDiscount(p) {
     setEditDiscountId(p.id);
     setEditDtype(p.discount_type || "none");
@@ -129,8 +186,12 @@ export default function PromoterPanel() {
   }
 
   function copyLink(p) {
-    const link = withPreviewVersion(`${linkDomain}/event/${id}?ref=${p.tracking_code}`,
-      event?.title, event?.cover_image, event?.description);
+    // Short link when the event has a slug and the promoter a link name (kept
+    // clean, no ?v=); otherwise the long ?ref= link exactly as before.
+    const base = promoterShareUrl(linkDomain, event, p);
+    const link = isShortUrl(base)
+      ? base
+      : withPreviewVersion(base, event?.title, event?.cover_image, event?.description);
     navigator.clipboard.writeText(link);
     setCopiedCode(p.id);
     toast({ title: "Tracking link copied!" });
@@ -149,6 +210,7 @@ export default function PromoterPanel() {
   const sym = currencySymbol(cur);
   const totalTickets = promoters.reduce((s, p) => s + Number(p.tickets_sold || 0), 0);
   const totalOwed = promoters.reduce((s, p) => s + Number(p.commission_owed || 0), 0);
+  const shortDomain = linkDomain.replace(/^https?:\/\//, "");
 
   return (
     <div className="max-w-lg mx-auto px-4 pt-4 pb-8">
@@ -208,6 +270,33 @@ export default function PromoterPanel() {
             onChange={(e) => setCvalue(e.target.value)}
             className="h-10 flex-1"
           />
+        </div>
+        <div>
+          <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-1.5">Short link name (optional)</p>
+          <Input
+            placeholder="e.g. reframe"
+            value={linkName}
+            onChange={(e) => {
+              const v = e.target.value.toLowerCase();
+              setLinkName(v);
+              setLinkNameErr(checkLinkName(v));
+            }}
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            maxLength={30}
+            aria-label="Short link name"
+            className={`h-10 ${linkNameErr ? "border-destructive" : ""}`}
+          />
+          {linkNameErr
+            ? <p className="text-[11px] text-destructive mt-1" role="alert">{linkNameErr}</p>
+            : (
+              <p className="text-[10px] text-muted-foreground mt-1 leading-relaxed">
+                {event.slug
+                  ? <>Their link becomes <span className="font-mono">{shortDomain}/e/{event.slug}/{cleanName(linkName) || "name"}</span></>
+                  : <>Short links also need a short link name for the event. Set it in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.</>}
+              </p>
+            )}
         </div>
         <div>
           <p className="text-[10px] text-muted-foreground uppercase tracking-wider mb-1.5">Guest discount (optional)</p>
@@ -276,9 +365,49 @@ export default function PromoterPanel() {
               onClick={() => copyLink(p)}
               className="w-full flex items-center gap-2 bg-secondary/50 border border-border rounded-lg px-3 py-2 text-xs text-left mb-3"
             >
-              <span className="font-mono text-muted-foreground truncate flex-1">{linkDomain}/event/{id}?ref={p.tracking_code}</span>
+              <span className={`font-mono text-muted-foreground flex-1 min-w-0 ${isShortUrl(promoterShareUrl(linkDomain, event, p)) ? "break-all" : "truncate"}`} data-testid="promoter-link">{displayUrl(promoterShareUrl(linkDomain, event, p))}</span>
               {copiedCode === p.id ? <Check className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" /> : <Copy className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0" />}
             </button>
+
+            {editLinkId === p.id ? (
+              <div className="mb-3 space-y-2">
+                <Input
+                  placeholder="e.g. reframe"
+                  value={editLinkName}
+                  onChange={(e) => {
+                    const v = e.target.value.toLowerCase();
+                    setEditLinkName(v);
+                    setEditLinkErr(checkLinkName(v, p.id));
+                  }}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  maxLength={30}
+                  aria-label={`Short link name for ${p.name}`}
+                  className={`h-9 ${editLinkErr ? "border-destructive" : ""}`}
+                />
+                {editLinkErr
+                  ? <p className="text-[11px] text-destructive" role="alert">{editLinkErr}</p>
+                  : (
+                    <p className="text-[10px] text-muted-foreground leading-relaxed">
+                      {event.slug
+                        ? <>{LINK_NAME_HINT}. Leave empty to use the long link.{p.link_name ? " Changing it breaks the short link they already shared." : ""}</>
+                        : <>Short links also need a short link name for the event. Set it in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.</>}
+                    </p>
+                  )}
+                <div className="flex gap-2">
+                  <Button size="sm" className="h-9 rounded-lg flex-1" onClick={() => saveLinkName(p)} disabled={savingLink || !!editLinkErr}>Save</Button>
+                  <Button size="sm" variant="outline" className="h-9 rounded-lg" onClick={() => setEditLinkId(null)}>Cancel</Button>
+                </div>
+              </div>
+            ) : (
+              <button
+                onClick={() => startEditLink(p)}
+                className="flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground -mt-1.5 mb-3"
+              >
+                <Pencil className="w-3 h-3" /> {p.link_name ? "Edit short link name" : "Set short link name"}
+              </button>
+            )}
 
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="bg-secondary/40 rounded-lg p-2">

@@ -78,6 +78,28 @@
       ]
     },
     {
+      "source": "/e/:slug",
+      "destination": "/api/og?type=short&slug=:slug",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Bb]ot|[Cc]rawl|[Ss]pider|[Pp]review|facebookexternalhit|Facebot|WhatsApp|Slack|Telegram|Discord|LinkedIn|Skype|Viber|Snapchat|Pinterest|Embedly|[Ii]framely|vkShare|Mastodon|Bluesky|Signal|KAKAOTALK|Line/).*"
+        }
+      ]
+    },
+    {
+      "source": "/e/:slug/:name",
+      "destination": "/api/og?type=short&slug=:slug&name=:name",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*([Bb]ot|[Cc]rawl|[Ss]pider|[Pp]review|facebookexternalhit|Facebot|WhatsApp|Slack|Telegram|Discord|LinkedIn|Skype|Viber|Snapchat|Pinterest|Embedly|[Ii]framely|vkShare|Mastodon|Bluesky|Signal|KAKAOTALK|Line/).*"
+        }
+      ]
+    },
+    {
       "source": "/((?!assets/|api/).*)",
       "destination": "/index.html"
     }
