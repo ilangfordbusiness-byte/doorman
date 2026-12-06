@@ -24,9 +24,27 @@ DoorMan is an events app for hosts, guests, promoters, and door staff:
 - **Admins** (super-admin only) manage users and events and can impersonate.
 
 Money flows through Stripe Connect. Ticket prices are stored in integer minor
-units (pence). Events are priced in GBP, EUR, USD or AED. The platform fee is
-45p + 2.4% per paid ticket (2.00 AED + 2.4% for AED events), either absorbed by
-the host or passed on to the buyer per event (`fee_mode`).
+units (pence). Events are priced in GBP, EUR, USD or AED.
+
+The platform fee is a percent of the ticket price plus a fixed part per paid
+ticket. It is not a constant in the code:
+
+- The default is in `public.app_config` (seeded with 2.4% + 45p / 45c / 45¢ /
+  2.00 AED). An admin edits it on the Admin page (Events > Platform fee).
+- An event can have its own fee in `events.fee_percent` and
+  `events.fee_fixed_minor` (null = use the default; the two are independent).
+  Only an admin can set it, through the `adminEvents` edge function. Hosts can
+  read their fee but have no way to change it.
+- Percent is a percentage number (2.4 = 2.4%, at most 2 decimals, 0 to 20).
+  The fixed part is integer minor units (0 to 500, or 0 to 2000 for AED).
+- The server resolves the fee in `supabase/functions/_shared/fees.ts`
+  (`loadEventFee`) and that value alone decides the charge. The web app shows
+  the same maths through `useEventFee` / `effectiveFee` (`src/lib/fees.js`).
+- An order keeps the fee it was created with (`ticket_orders.platform_fee_minor`).
+  Nothing recomputes it.
+
+The fee is either absorbed by the host or passed on to the buyer per event
+(`fee_mode`).
 
 ## Architecture in one line
 
@@ -53,7 +71,8 @@ src/
     business/, checkout/, home/   Feature-grouped components
   hooks/             React hooks (useCurrentUser, useNotifications, useStripeStatus,
                      useDeepLinks for iOS URL handling, ...)
-  lib/               AuthContext, fees, phone normalization, impersonation,
+  lib/               AuthContext, fees (fee maths and feeLabel; the fee itself
+                     comes from hooks/useEventFee), phone normalization, impersonation,
                      promoter ref capture, react-query client, cn() helper
     native.js        THE Capacitor choke point: the only file importing @capacitor/*
                      (isNative, in-app browser, deep-link listeners, Apple sign-in,
@@ -79,6 +98,8 @@ supabase/
   functions/         Edge functions, one directory each (Deno, TypeScript)
     _shared/         db.ts (service client, getCaller, json, preflight),
                      email.ts (Resend), tickets.ts (pricing, QR, ticket email),
+                     fees.ts (the platform fee: default from app_config, per-event
+                     override, computeFeeMinor; mirrored by src/lib/fees.js),
                      qrCode.ts (parses the three pass formats validateQR reads:
                      static, live JSON, compact live `DM3.`; keep in step with
                      src/lib/liveQr.js, which builds the live codes),
@@ -140,7 +161,8 @@ the body carries `confirm: "send"`),
 `_shared/pkpass.ts` does the zip, manifest and PKCS#7 signature),
 `manageTicketCatalog`, `deleteAccount`, door lists (`inviteDoorListMember`,
 owner-only: adds someone to a door list by email and emails them the link),
-and admin (`adminUsers`, `adminEvents`).
+and admin (`adminUsers`, `adminEvents`; `adminEvents` is also the only writer
+of the platform fee: `set_default_fee`, `set_fee`, `list_custom_fees`).
 
 Webhook and cron functions are `verify_jwt = false` and authenticate with the
 Stripe signature or the `AUTOMATION_SECRET` header instead of a user JWT.

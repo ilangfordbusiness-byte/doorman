@@ -1332,6 +1332,267 @@ begin
   execute 'reset role';
   perform pg_temp.ok('app_config is readable by everyone and writable by no client');
 
+  -- ---- platform fee: a default in app_config, an override per event ----
+  -- Only the service role (the adminEvents edge function) may write either.
+  -- Every check below looks at what is stored afterwards, never at which
+  -- error a refused write raised.
+  execute 'reset role';
+  declare
+    v_fee_ev uuid;
+    v_fee_aed uuid;
+    v_fee_biz uuid;
+    v_fee_biz_ev uuid;
+    v_fee_new uuid;
+    carol uuid := '33333333-3333-3333-3333-333333333333';
+    v_pct numeric;
+    v_fixed int;
+    r record;
+  begin
+    -- The seeded default is the fee the code used to hard-code.
+    select * into r from public.app_config;
+    if r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
+       or r.fee_fixed_usd_minor <> 45 or r.fee_fixed_aed_minor <> 200 then
+      raise exception 'FAIL: seeded default fee is not 2.4%% + 45/45/45/200: %', row_to_json(r);
+    end if;
+    if r.fee_updated_by is not null or r.fee_updated_at is not null then
+      raise exception 'FAIL: seeded default fee claims an editor';
+    end if;
+    perform pg_temp.ok('seeded default fee equals the old constants (2.4% + 45/45/45/200)');
+
+    insert into public.events (host_id, title, date, start_time, status, is_paid, currency)
+      values (alice, 'Fee test GBP', '2099-02-01', '20:00', 'published', true, 'gbp') returning id into v_fee_ev;
+    insert into public.events (host_id, title, date, start_time, status, is_paid, currency)
+      values (alice, 'Fee test AED', '2099-02-02', '20:00', 'published', true, 'aed') returning id into v_fee_aed;
+    insert into public.event_co_hosts (event_id, email, user_id, status)
+      values (v_fee_ev, 'bob@test.dev', bob, 'accepted');
+    insert into public.business_accounts (owner_id, business_email, business_name)
+      values (alice, 'fees@test.dev', 'Fee Test Ltd') returning id into v_fee_biz;
+    insert into public.business_members (business_id, email, user_id, status)
+      values (v_fee_biz, 'carol@test.dev', carol, 'accepted');
+    insert into public.events (host_id, business_id, title, date, start_time, status, is_paid, currency)
+      values (alice, v_fee_biz, 'Fee test business', '2099-02-03', '20:00', 'published', true, 'gbp')
+      returning id into v_fee_biz_ev;
+    if exists (select 1 from public.events where id in (v_fee_ev, v_fee_aed, v_fee_biz_ev)
+                 and (fee_percent is not null or fee_fixed_minor is not null)) then
+      raise exception 'FAIL: a new event does not start on the default fee';
+    end if;
+    perform pg_temp.ok('a new event has no fee override');
+
+    -- Everyone who can read the event can read its fee and the default.
+    perform pg_temp.go_anon();
+    select count(*) into v_count from public.events
+      where id = v_fee_ev and fee_percent is null and fee_fixed_minor is null;
+    if v_count <> 1 then raise exception 'FAIL: anon cannot read an event''s fee columns'; end if;
+    select count(*) into v_count from public.app_config where fee_percent = 2.4 and fee_fixed_aed_minor = 200;
+    if v_count <> 1 then raise exception 'FAIL: anon cannot read the default fee'; end if;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    select count(*) into v_count from public.events where id = v_fee_ev and fee_percent is null;
+    if v_count <> 1 then raise exception 'FAIL: a guest cannot read an event''s fee columns'; end if;
+    select count(*) into v_count from public.app_config where fee_fixed_gbp_minor = 45;
+    if v_count <> 1 then raise exception 'FAIL: a signed-in user cannot read the default fee'; end if;
+    execute 'reset role';
+    perform pg_temp.ok('event fee and default fee are readable by guests and signed-out visitors');
+
+    -- Host: cannot set the override, alone or hidden in an allowed update.
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    begin update public.events set fee_percent = 0 where id = v_fee_ev; exception when others then null; end;
+    begin update public.events set fee_fixed_minor = 0 where id = v_fee_ev; exception when others then null; end;
+    begin update public.events set fee_percent = 0, fee_fixed_minor = 0 where id = v_fee_ev; exception when others then null; end;
+    begin
+      update public.events set title = 'Fee test GBP renamed', fee_percent = 0 where id = v_fee_ev;
+    exception when others then null;
+    end;
+    begin
+      update public.events set fee_updated_by = alice, fee_updated_at = now() where id = v_fee_ev;
+    exception when others then null;
+    end;
+    -- ...nor create an event that starts with one.
+    begin
+      insert into public.events (host_id, title, date, start_time, status, fee_percent, fee_fixed_minor)
+        values (alice, 'Fee test smuggled', '2099-02-04', '20:00', 'draft', 0, 0);
+    exception when others then null;
+    end;
+    execute 'reset role';
+    if exists (select 1 from public.events where host_id = alice and title like 'Fee test%'
+                 and (fee_percent is not null or fee_fixed_minor is not null
+                      or fee_updated_by is not null or fee_updated_at is not null)) then
+      raise exception 'FAIL: a host set a fee override on their own event';
+    end if;
+    delete from public.events where title = 'Fee test smuggled';
+    perform pg_temp.ok('host cannot set a fee override (update or insert)');
+
+    -- Accepted co-host and accepted business member: the same.
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    begin update public.events set fee_percent = 0 where id = v_fee_ev; exception when others then null; end;
+    begin update public.events set fee_fixed_minor = 1 where id = v_fee_ev; exception when others then null; end;
+    perform pg_temp.impersonate(carol, 'carol@test.dev');
+    begin update public.events set fee_percent = 0 where id = v_fee_biz_ev; exception when others then null; end;
+    begin update public.events set fee_fixed_minor = 1 where id = v_fee_biz_ev; exception when others then null; end;
+    -- A stranger, and a signed-out visitor.
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    begin update public.events set fee_percent = 0 where id = v_fee_ev; exception when others then null; end;
+    perform pg_temp.go_anon();
+    begin update public.events set fee_percent = 0 where id = v_fee_ev; exception when others then null; end;
+    execute 'reset role';
+    if exists (select 1 from public.events where id in (v_fee_ev, v_fee_aed, v_fee_biz_ev)
+                 and (fee_percent is not null or fee_fixed_minor is not null)) then
+      raise exception 'FAIL: a co-host, business member, stranger or anon set a fee override';
+    end if;
+    perform pg_temp.ok('co-host, business member, stranger and anon cannot set a fee override');
+
+    -- An admin signed in to the app has no direct write either: the only
+    -- writer is the adminEvents edge function (service role).
+    update public.profiles set role = 'admin' where id = dave;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    begin update public.events set fee_percent = 0 where id = v_fee_ev; exception when others then null; end;
+    begin update public.app_config set fee_percent = 0; exception when others then null; end;
+    execute 'reset role';
+    update public.profiles set role = 'user' where id = dave;
+    if (select fee_percent from public.events where id = v_fee_ev) is not null
+       or (select fee_percent from public.app_config) <> 2.4 then
+      raise exception 'FAIL: an admin wrote a fee through the client API';
+    end if;
+    perform pg_temp.ok('an admin has no direct client write on fees (edge function only)');
+
+    -- The trigger is a second lock: even if a client role is one day given
+    -- UPDATE on these columns, a host's write keeps the fee as it was.
+    execute 'set local role service_role';
+    update public.events set fee_percent = 1.5, fee_fixed_minor = 30 where id = v_fee_ev;
+    execute 'reset role';
+    grant update (fee_percent, fee_fixed_minor, fee_updated_by, fee_updated_at) on public.events to authenticated;
+    grant insert (fee_percent, fee_fixed_minor) on public.events to authenticated;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.events set fee_percent = 0, fee_fixed_minor = 0, fee_updated_by = alice where id = v_fee_ev;
+    update public.events set fee_percent = 0 where id = v_fee_aed;
+    insert into public.events (host_id, title, date, start_time, status, fee_percent, fee_fixed_minor)
+      values (alice, 'Fee test smuggled', '2099-02-04', '20:00', 'draft', 0, 0) returning id into v_fee_new;
+    execute 'reset role';
+    revoke update (fee_percent, fee_fixed_minor, fee_updated_by, fee_updated_at) on public.events from authenticated;
+    revoke insert (fee_percent, fee_fixed_minor) on public.events from authenticated;
+    select fee_percent, fee_fixed_minor into v_pct, v_fixed from public.events where id = v_fee_ev;
+    if v_pct is distinct from 1.5 or v_fixed is distinct from 30
+       or (select fee_updated_by from public.events where id = v_fee_ev) is not null then
+      raise exception 'FAIL: with a column grant, a host changed the fee (% / %)', v_pct, v_fixed;
+    end if;
+    if (select fee_percent from public.events where id = v_fee_aed) is not null
+       or exists (select 1 from public.events where id = v_fee_new
+                    and (fee_percent is not null or fee_fixed_minor is not null)) then
+      raise exception 'FAIL: with a column grant, a host set a fee on an event';
+    end if;
+    delete from public.events where id = v_fee_new;
+    perform pg_temp.ok('events_guard_fee keeps the fee for client roles even with a column grant');
+
+    -- The service role (what adminEvents uses) can set, change and clear it.
+    execute 'set local role service_role';
+    update public.events set fee_percent = 0, fee_fixed_minor = 0, fee_updated_by = dave, fee_updated_at = now()
+      where id = v_fee_ev;
+    update public.events set fee_percent = null, fee_fixed_minor = 150 where id = v_fee_aed;
+    execute 'reset role';
+    select fee_percent, fee_fixed_minor into v_pct, v_fixed from public.events where id = v_fee_ev;
+    if v_pct is distinct from 0 or v_fixed is distinct from 0
+       or (select fee_updated_by from public.events where id = v_fee_ev) is distinct from dave then
+      raise exception 'FAIL: service role could not set a zero fee';
+    end if;
+    select fee_percent, fee_fixed_minor into v_pct, v_fixed from public.events where id = v_fee_aed;
+    if v_pct is not null or v_fixed is distinct from 150 then
+      raise exception 'FAIL: the two overrides are not independent';
+    end if;
+    -- A host's ordinary edit afterwards leaves the override alone.
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.events set title = 'Fee test GBP edited', fee_mode = 'pass_on' where id = v_fee_ev;
+    execute 'reset role';
+    select fee_percent, fee_fixed_minor into v_pct, v_fixed from public.events where id = v_fee_ev;
+    if v_pct is distinct from 0 or v_fixed is distinct from 0
+       or (select title from public.events where id = v_fee_ev) <> 'Fee test GBP edited' then
+      raise exception 'FAIL: a host edit changed or was blocked by the fee override';
+    end if;
+    execute 'set local role service_role';
+    update public.events set fee_percent = null, fee_fixed_minor = null where id = v_fee_ev;
+    execute 'reset role';
+    if exists (select 1 from public.events where id = v_fee_ev
+                 and (fee_percent is not null or fee_fixed_minor is not null)) then
+      raise exception 'FAIL: service role could not reset the fee to the default';
+    end if;
+    perform pg_temp.ok('service role sets, changes and resets an event fee; host edits keep it');
+
+    -- Limits on the override: percent 0..20, fixed 0..500 (0..2000 for AED).
+    execute 'set local role service_role';
+    begin update public.events set fee_percent = 20.01 where id = v_fee_ev; exception when check_violation then null; end;
+    begin update public.events set fee_percent = -0.01 where id = v_fee_ev; exception when check_violation then null; end;
+    begin update public.events set fee_fixed_minor = 501 where id = v_fee_ev; exception when check_violation then null; end;
+    begin update public.events set fee_fixed_minor = -1 where id = v_fee_ev; exception when check_violation then null; end;
+    begin update public.events set fee_fixed_minor = 2001 where id = v_fee_aed; exception when check_violation then null; end;
+    execute 'reset role';
+    if exists (select 1 from public.events where id = v_fee_ev
+                 and (fee_percent is not null or fee_fixed_minor is not null))
+       or (select fee_fixed_minor from public.events where id = v_fee_aed) is distinct from 150 then
+      raise exception 'FAIL: an out-of-range fee override was stored';
+    end if;
+    execute 'set local role service_role';
+    update public.events set fee_percent = 20, fee_fixed_minor = 500 where id = v_fee_ev;
+    update public.events set fee_percent = 0, fee_fixed_minor = 2000 where id = v_fee_aed;
+    execute 'reset role';
+    if (select fee_percent from public.events where id = v_fee_ev) <> 20
+       or (select fee_fixed_minor from public.events where id = v_fee_ev) <> 500
+       or (select fee_fixed_minor from public.events where id = v_fee_aed) <> 2000 then
+      raise exception 'FAIL: the top of the fee range was refused';
+    end if;
+    -- 20.00 AED fixed is not valid in another currency: the row cannot move
+    -- to GBP while it holds that override.
+    begin update public.events set currency = 'gbp' where id = v_fee_aed; exception when check_violation then null; end;
+    if (select currency from public.events where id = v_fee_aed) <> 'aed' then
+      raise exception 'FAIL: an AED-sized fixed fee was carried into a GBP event';
+    end if;
+    perform pg_temp.ok('fee override limits: percent 0-20, fixed 0-500 (0-2000 for AED)');
+
+    -- The default: no client can change it; the service role can, inside limits.
+    perform pg_temp.go_anon();
+    begin update public.app_config set fee_percent = 0; exception when others then null; end;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    begin update public.app_config set fee_percent = 0, fee_fixed_gbp_minor = 0; exception when others then null; end;
+    begin update public.app_config set fee_fixed_aed_minor = 0; exception when others then null; end;
+    begin insert into public.app_config (id, fee_percent) values (false, 0); exception when others then null; end;
+    begin delete from public.app_config; exception when others then null; end;
+    execute 'reset role';
+    select * into r from public.app_config;
+    if (select count(*) from public.app_config) <> 1 or r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45
+       or r.fee_fixed_aed_minor <> 200 then
+      raise exception 'FAIL: a client changed the default fee: %', row_to_json(r);
+    end if;
+    perform pg_temp.ok('no client can change the default fee');
+
+    execute 'set local role service_role';
+    begin update public.app_config set fee_percent = 20.01; exception when check_violation then null; end;
+    begin update public.app_config set fee_percent = -1; exception when check_violation then null; end;
+    begin update public.app_config set fee_fixed_gbp_minor = 501; exception when check_violation then null; end;
+    begin update public.app_config set fee_fixed_eur_minor = 501; exception when check_violation then null; end;
+    begin update public.app_config set fee_fixed_usd_minor = -1; exception when check_violation then null; end;
+    begin update public.app_config set fee_fixed_aed_minor = 2001; exception when check_violation then null; end;
+    execute 'reset role';
+    select * into r from public.app_config;
+    if r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
+       or r.fee_fixed_usd_minor <> 45 or r.fee_fixed_aed_minor <> 200 then
+      raise exception 'FAIL: an out-of-range default fee was stored: %', row_to_json(r);
+    end if;
+    execute 'set local role service_role';
+    update public.app_config set fee_percent = 0, fee_fixed_gbp_minor = 500, fee_fixed_eur_minor = 0,
+      fee_fixed_usd_minor = 500, fee_fixed_aed_minor = 2000, fee_updated_by = dave, fee_updated_at = now();
+    execute 'reset role';
+    select * into r from public.app_config;
+    if r.fee_percent <> 0 or r.fee_fixed_gbp_minor <> 500 or r.fee_fixed_eur_minor <> 0
+       or r.fee_fixed_usd_minor <> 500 or r.fee_fixed_aed_minor <> 2000 or r.fee_updated_by is distinct from dave then
+      raise exception 'FAIL: service role could not change the default fee: %', row_to_json(r);
+    end if;
+    -- Back to the seeded default for everything that runs after this.
+    update public.app_config set fee_percent = 2.4, fee_fixed_gbp_minor = 45, fee_fixed_eur_minor = 45,
+      fee_fixed_usd_minor = 45, fee_fixed_aed_minor = 200, fee_updated_by = null, fee_updated_at = null;
+    perform pg_temp.ok('service role changes the default fee inside its limits (0-20%, 0-500, AED 0-2000)');
+
+    -- These public events must not reach the later suites.
+    delete from public.events where id in (v_fee_ev, v_fee_aed, v_fee_biz_ev);
+    delete from public.business_accounts where id = v_fee_biz;
+  end;
+
   -- record_promoter_sale: a negative commission (an order priced below the
   -- platform fee) must not reduce what the promoter is owed; the rest of the
   -- sale still counts. Clients can't call it.

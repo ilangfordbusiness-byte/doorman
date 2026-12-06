@@ -15,6 +15,7 @@ import LoadingSpinner from "@/components/LoadingSpinner";
 import { useToast } from "@/components/ui/use-toast";
 import { getStoredRef, captureRef, getLinkDomain, getPromoterByCode, computePromoterDiscount, promoterDiscountActive, discountLabel, usesRemaining } from "@/lib/promoterRef";
 import { bookingFee, minPaid } from "@/lib/fees";
+import { useEventFee } from "@/hooks/useEventFee";
 import CheckoutSuccess from "@/components/checkout/CheckoutSuccess";
 import CheckoutCancelled from "@/components/checkout/CheckoutCancelled";
 import { loadPixel, trackPixel, metaMatchKeys } from "@/lib/metaPixel";
@@ -52,6 +53,9 @@ export default function TicketCheckout() {
   const [applyingPromo, setApplyingPromo] = useState(false);
   const [paying, setPaying] = useState(false);
   const [promoter, setPromoter] = useState(null);
+  // This event's platform fee (its own override or the default), for the
+  // booking fee line. The server computes the charged amount on its own.
+  const { fee: eventFee, loading: feeLoading } = useEventFee(event);
 
   // Auth gate — require a DoorMan account before checkout. Return here (with ref)
   // after login so the purchase resumes exactly where they left off.
@@ -208,7 +212,7 @@ export default function TicketCheckout() {
       <Button onClick={() => navigate(`/event/${id}`)}>Back to event</Button>
     </div>
   );
-  if (!event) return <LoadingSpinner fullScreen />;
+  if (!event || feeLoading) return <LoadingSpinner fullScreen />;
 
   const cur = String(event.currency || "gbp").toLowerCase();
   const sym = currencySymbol(cur);
@@ -225,7 +229,7 @@ export default function TicketCheckout() {
   // pass_on the booking fee is added as its own line in the summary below (the
   // server recomputes it on the discounted face value).
   const passOn = event.fee_mode === "pass_on";
-  const fee = passOn ? bookingFee(total, cur) : 0;
+  const fee = passOn ? bookingFee(total, eventFee) : 0;
   const totalDue = total + fee;
 
   return (
@@ -309,7 +313,7 @@ export default function TicketCheckout() {
             <div className="flex justify-between"><span className="text-muted-foreground">Ticket ({tier?.name})</span><span>{sym}{unit.toFixed(2)}</span></div>
             {discActive && promoterDiscount > 0 && <div className="flex justify-between text-emerald-400"><span>Promoter discount</span><span>-{sym}{promoterDiscount.toFixed(2)}</span></div>}
             {promo && <div className="flex justify-between text-emerald-400"><span>Promo ({promo.discount_percent}%)</span><span>-{sym}{promoDiscount.toFixed(2)}</span></div>}
-            {passOn && <div className="flex justify-between"><span className="text-muted-foreground">Booking fee</span><span>{sym}{fee.toFixed(2)}</span></div>}
+            {passOn && fee > 0 && <div className="flex justify-between"><span className="text-muted-foreground">Booking fee</span><span>{sym}{fee.toFixed(2)}</span></div>}
             <div className="flex justify-between font-bold pt-1.5 border-t border-border/50">
               <span className="inline-flex items-center gap-1">
                 Total

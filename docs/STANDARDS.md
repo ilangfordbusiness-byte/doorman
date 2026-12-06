@@ -72,6 +72,13 @@ with it.
   `host_notes`, `stripe_account_id`, `meta_capi_token` (write-only: managers set
   it, never read it back), promoter counters (write). Access goes
   through validating RPCs (`get_event_private`, `my_qr_payload`, …).
+- **The platform fee is admin-only to write.** The default (`app_config.fee_*`)
+  and an event's override (`events.fee_percent`, `events.fee_fixed_minor`) are
+  readable by everyone who can read the row and have **no client write grant**.
+  The `adminEvents` edge function (service role, admin check, audit log) is the
+  only writer; the `events_guard_fee` trigger keeps the columns unchanged for
+  client roles even if a grant is added by mistake. Never grant insert or
+  update on these columns to `authenticated`.
 - Because of column grants, **`select('*')` fails on protected tables** — use
   explicit column lists (the compat layer's entity definitions already do).
 - Edge functions that are invoked by machines (webhooks, cron) authenticate via
@@ -85,6 +92,11 @@ with it.
 
 - **Money is integer minor units** (`*_minor`, pence): £20.50 = `2050`.
   Convert to display units only at the edges (compat layer / email templates).
+- **The platform fee is data, not a constant.** Percent is a percentage number
+  (`2.4` = 2.4%), the fixed part is minor units. Get the fee for an event from
+  `loadEventFee` (edge functions) or `useEventFee` / `effectiveFee` (web app);
+  never hard-code it. An order stores its fee (`platform_fee_minor`); read that,
+  never recompute it.
 - **People who may not have accounts yet** are referenced by `citext` email
   columns next to nullable `*_user_id` uuids; the `on_auth_user_created` trigger
   back-links them at signup.
