@@ -7,6 +7,10 @@ import {
   DOOR_LINK_GRACE_HOURS, doorLinkExpiresAt, doorLinkState, doorLinkStatus, newDoorToken, parseDoorToken,
 } from "../../supabase/functions/_shared/doorLink.ts";
 import { eventEndUtc } from "../../supabase/functions/_shared/eventTime.ts";
+import {
+  clientAddress, DOOR_FAIL_RATE, DOOR_LINK_RATE, DOOR_RATE_ERROR, doorRateGate, doorRateLimitedBody, doorRateRetryAfter,
+} from "../../supabase/functions/_shared/doorRate.ts";
+import { tokenFromFragment } from "../../src/lib/doorLinkCapture.js";
 
 const HOUR = 3_600_000;
 const iso = (d) => d.toISOString();
@@ -93,4 +97,59 @@ test("link state: the order is missing, revoked, cancelled, expired", () => {
 test("HTTP status: 401 for an unknown token, 403 for a real link that is off", () => {
   assert.equal(doorLinkStatus("invalid"), 401);
   for (const s of ["revoked", "cancelled", "expired"]) assert.equal(doorLinkStatus(s), 403);
+});
+
+test("rate limit: the numbers and the text the scanner shows", () => {
+  // 300 a minute for one link: five phones at one guest every two seconds
+  // (a guest is two requests). 20 a minute for wrong tokens from one address.
+  assert.equal(DOOR_LINK_RATE, 300);
+  assert.equal(DOOR_FAIL_RATE, 20);
+  assert.equal(DOOR_RATE_ERROR, "Too many attempts. Wait a moment and try again.");
+  const body = doorRateLimitedBody(new Date("2026-12-21T22:00:15Z"));
+  assert.deepEqual(body, { valid: false, rate_limited: true, error: DOOR_RATE_ERROR, retry_after: 45 });
+  assert.equal(doorRateRetryAfter(new Date("2026-12-21T22:00:00Z")), 60);
+  assert.equal(doorRateRetryAfter(new Date("2026-12-21T22:00:59.999Z")), 1);
+});
+
+test("rate limit: the client address comes from the platform headers", () => {
+  const req = (headers) => new Request("http://x/", { headers });
+  assert.equal(clientAddress(req({ "cf-connecting-ip": "198.51.100.7", "x-forwarded-for": "10.0.0.1" })), "198.51.100.7");
+  assert.equal(clientAddress(req({ "x-real-ip": "10.0.0.1", "x-forwarded-for": " 198.51.100.9 , 10.0.0.2" })), "198.51.100.9");
+  assert.equal(clientAddress(req({ "x-real-ip": "198.51.100.8" })), "198.51.100.8");
+  assert.equal(clientAddress(req({ "x-real-ip": "198.51.100.8", "x-forwarded-for": " , " })), "198.51.100.8");
+  assert.equal(clientAddress(req({})), "unknown");
+  assert.equal(clientAddress(req({ "x-forwarded-for": "a".repeat(500) })).length, 64);
+});
+
+test("rate limit: the gate passes the parsed token and the limits, and fails open", async () => {
+  const good = newDoorToken();
+  const calls = [];
+  const svc = (answer) => ({ rpc: async (name, args) => { calls.push([name, args]); return answer; } });
+  const req = new Request("http://x/", { headers: { "x-forwarded-for": "198.51.100.9" } });
+  assert.equal(await doorRateGate(svc({ data: "ok", error: null }), req, good), "ok");
+  assert.deepEqual(calls[0], ["door_link_rate_gate",
+    { p_token: good, p_addr: "198.51.100.9", p_link_limit: 300, p_fail_limit: 20 }]);
+  // a token that is not a token is sent as null: it can never match a row
+  assert.equal(await doorRateGate(svc({ data: "unknown", error: null }), req, "1234"), "unknown");
+  assert.equal(calls[1][1].p_token, null);
+  assert.equal(await doorRateGate(svc({ data: "limited", error: null }), req, good), "limited");
+  // a counter that fails must not stop the door: the link is still checked after it
+  assert.equal(await doorRateGate(svc({ data: null, error: { message: "boom" } }), req, good), "ok");
+  assert.equal(await doorRateGate({ rpc: async () => { throw new Error("down"); } }, req, good), "ok");
+  assert.equal(await doorRateGate(svc({ data: "something else", error: null }), req, good), "ok");
+});
+
+test("the scanner page takes the token from the link's fragment", () => {
+  const t = newDoorToken();
+  assert.equal(tokenFromFragment(`#${t}`), t);
+  assert.equal(tokenFromFragment(t), t);
+  // text a chat app or a sentence put after the link
+  for (const tail of [".", ",", ")", "!", "?utm_source=chat", "&fbclid=abc", "%20", " more text", "\n"]) {
+    assert.equal(tokenFromFragment(`#${t}${tail}`), t, `tail ${JSON.stringify(tail)}`);
+  }
+  // a link that lost or gained token characters is not a token
+  for (const bad of ["", "#", `#${t.slice(0, 42)}`, `#${t.slice(0, 20)}`, `#${t}A`, `#${t}-`, `#.${t}`, "#1234",
+    `# ${t}`, `#token=${t}`, null, undefined, 42]) {
+    assert.equal(tokenFromFragment(bad), null, `bad ${JSON.stringify(bad)}`);
+  }
 });

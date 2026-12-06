@@ -106,7 +106,8 @@ const AuthenticatedApp = () => {
   }
   // A door scanner link (/scan#token) opens the scanner for one event with no
   // account. It is the same with or without a session: the link decides.
-  if (pathname === '/scan') {
+  // "/scan/…" is a scanner link that was changed on the way: the page says so.
+  if (pathname === '/scan' || pathname.startsWith('/scan/')) {
     return <Suspense fallback={<PageLoader />}><DoorLinkScanner /></Suspense>;
   }
   // Stripe redirects the iOS app's browser sheet here; it hands back to the app.

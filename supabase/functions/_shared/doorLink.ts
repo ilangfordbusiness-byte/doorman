@@ -44,7 +44,7 @@ export type DoorLinkState = 'ok' | 'invalid' | 'revoked' | 'cancelled' | 'expire
 // Short texts: the scanner shows them as they are.
 export const DOOR_LINK_ERRORS: Record<Exclude<DoorLinkState, 'ok'>, string> = {
   invalid: 'This scanner link is not valid. Ask the host for a new link.',
-  revoked: 'This scanner link was turned off by the host.',
+  revoked: 'This scanner link has been turned off. Ask the host for a new one.',
   cancelled: 'This event was cancelled.',
   expired: 'This scanner link has ended. It worked until 12 hours after the event.',
 };
@@ -69,9 +69,14 @@ export interface DoorLinkCheck {
   event: any | null;
 }
 
+// The answer for a token that is not a link's token.
+export function unknownDoorLink(): DoorLinkCheck {
+  return { state: 'invalid', error: DOOR_LINK_ERRORS.invalid, link: null, event: null };
+}
+
 // Look a token up and say whether it works now. Never throws for a bad token.
 export async function resolveDoorLink(svc: SupabaseClient, raw: unknown): Promise<DoorLinkCheck> {
-  const bad: DoorLinkCheck = { state: 'invalid', error: DOOR_LINK_ERRORS.invalid, link: null, event: null };
+  const bad = unknownDoorLink();
   const token = parseDoorToken(raw);
   if (!token) return bad;
   const { data: link, error: linkErr } = await svc.from('event_door_links')

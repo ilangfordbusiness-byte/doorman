@@ -81,7 +81,13 @@ with it.
   update on these columns to `authenticated`.
 - **`event_door_links` is service-role only** (no grants, no policies): its
   `token` is the whole permission to scan an event's tickets. Only the
-  `doorLinks` and `validateQR` edge functions read it.
+  `doorLinks` and `validateQR` edge functions read it. The token travels in
+  the URL fragment (`/scan#<token>`), a POST body and the `x-door-link` header
+  only: never in a path or a query string, which servers log.
+- **Requests that are authorized by a token and not by a session are rate
+  limited in the database** (`door_link_rate_gate`, `door_rate_counters`): an
+  edge function isolate does not live long enough to count. A counter that
+  fails must let the request go on to the real check, never replace it.
 - Because of column grants, **`select('*')` fails on protected tables** — use
   explicit column lists (the compat layer's entity definitions already do).
 - Edge functions that are invoked by machines (webhooks, cron) authenticate via

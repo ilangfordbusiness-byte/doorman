@@ -60,3 +60,75 @@ create trigger guestlist_clear_door_link
   for each row
   when (new.checked_in_via_link is not null)
   execute function public.clear_door_link_stamp();
+
+-- ---------------------------------------------------------------------------
+-- Rate limit for requests that come with a scanner link (validateQR with the
+-- x-door-link header, and doorLinks `info`). Signed-in callers never reach it.
+--
+-- One counter row for each key and minute:
+--   'l:<link id>'           every request that carries a token we know
+--   'a:<md5 of address>'    every request that carries a token we do NOT know
+-- Edge function isolates are short-lived, so the counters live here and not in
+-- memory. The table is unlogged: a counter that is lost in a crash only means
+-- that minute starts again from zero, and the door path pays no WAL for it.
+-- ---------------------------------------------------------------------------
+create unlogged table public.door_rate_counters (
+  -- Minute number: floor(unix time / 60).
+  bucket bigint not null,
+  key text not null,
+  hits integer not null default 0,
+  primary key (bucket, key)
+);
+alter table public.door_rate_counters enable row level security;
+revoke all on public.door_rate_counters from public, anon, authenticated;
+grant all on public.door_rate_counters to service_role;
+
+-- Count one request and say what to do with it. One atomic statement for the
+-- caller (the reason this is SQL: a check-then-write that must not race):
+--   'ok'       the token is a link's token and that link is inside its limit
+--   'unknown'  the token is not a link's token; the address is inside its limit
+--   'limited'  over the limit: the caller answers HTTP 429
+-- An unknown token never blocks a known one: phones on one venue Wi-Fi or one
+-- mobile carrier share an address, so the address limit only applies to
+-- requests whose token is wrong. The limits are passed in so they have one
+-- home (supabase/functions/_shared/doorRate.ts).
+create or replace function public.door_link_rate_gate(
+  p_token text, p_addr text, p_link_limit integer, p_fail_limit integer
+) returns text
+language plpgsql
+set search_path = public
+as $$
+declare
+  v_bucket bigint := floor(extract(epoch from clock_timestamp()) / 60);
+  v_link uuid;
+  v_key text;
+  v_hits integer;
+begin
+  if p_token is not null then
+    select id into v_link from public.event_door_links where token = p_token;
+  end if;
+  v_key := case when v_link is null then 'a:' || md5(coalesce(p_addr, '')) else 'l:' || v_link::text end;
+
+  insert into public.door_rate_counters as c (bucket, key, hits)
+    values (v_bucket, v_key, 1)
+    on conflict (bucket, key) do update set hits = c.hits + 1
+    returning c.hits into v_hits;
+
+  -- Old minutes are of no use. About one call in a hundred removes them, so
+  -- the table stays small with no scheduled job. A clean-up that fails (two at
+  -- the same moment) must not fail the request.
+  if random() < 0.01 then
+    begin
+      delete from public.door_rate_counters where bucket < v_bucket - 2;
+    exception when others then null;
+    end;
+  end if;
+
+  if v_hits > (case when v_link is null then p_fail_limit else p_link_limit end) then
+    return 'limited';
+  end if;
+  return case when v_link is null then 'unknown' else 'ok' end;
+end $$;
+
+revoke all on function public.door_link_rate_gate(text, text, integer, integer) from public, anon, authenticated;
+grant execute on function public.door_link_rate_gate(text, text, integer, integer) to service_role;

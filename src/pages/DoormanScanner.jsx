@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "@/api/data";
 import jsQR from "jsqr";
-import { ArrowLeft, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList } from "lucide-react";
+import { ArrowLeft, CheckCircle2, XCircle, RotateCcw, Ticket, ClipboardList, Hourglass } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import TicketSalesQR from "@/components/TicketSalesQR";
 import { hapticSuccess, hapticError } from "@/lib/native";
@@ -221,12 +221,25 @@ export default function DoormanScanner({ doorLink = null }) {
     setProcessing(true);
     try {
       const response = await validate({ qr_data: lastQrData.current, action: "check_in" });
-      setResult(response.data);
-      if (response.data?.valid) hapticSuccess(); else hapticError();
+      if (response.data?.rate_limited) {
+        // Keep the valid pass on screen so Check In can be tapped again.
+        setResult((r) => ({ ...r, notice: response.data.error }));
+        hapticError();
+      } else {
+        setResult(response.data);
+        if (response.data?.valid) hapticSuccess(); else hapticError();
+      }
     } catch {
       setResult({ valid: false, error: "Check-in failed" });
     }
     setProcessing(false);
+  }
+
+  // "Too many attempts" (only a scanner link can get it): send the same code again.
+  async function retryScan() {
+    if (!lastQrData.current || processing) return;
+    processingRef.current = false;
+    await handleScannedData(lastQrData.current);
   }
 
   function resetScanner() {
@@ -341,6 +354,8 @@ export default function DoormanScanner({ doorLink = null }) {
           <div className={`w-full max-w-sm rounded-3xl p-8 text-center border-2 ${
             result.valid
               ? "bg-emerald-500/10 border-emerald-500/30"
+              : result.rate_limited
+              ? "bg-zinc-500/10 border-zinc-500/30"
               : result.already_used
               ? "bg-amber-500/10 border-amber-500/30"
               : "bg-red-500/10 border-red-500/30"
@@ -351,6 +366,13 @@ export default function DoormanScanner({ doorLink = null }) {
                 <h2 className="font-heading font-bold text-2xl text-emerald-400 mb-1">
                   {result.checked_in ? "Checked In!" : "Valid"}
                 </h2>
+              </>
+            ) : result.rate_limited ? (
+              // Not a verdict on the pass: the server asked this scanner to slow down.
+              <>
+                <Hourglass className="w-16 h-16 text-zinc-300 mx-auto mb-4" />
+                <h2 className="font-heading font-bold text-2xl text-zinc-200 mb-1">Wait a moment</h2>
+                <p className="text-sm text-zinc-300 mt-3">{result.error}</p>
               </>
             ) : result.already_used ? (
               <>
@@ -375,7 +397,7 @@ export default function DoormanScanner({ doorLink = null }) {
                 {result.message || result.error}
               </p>
             )}
-            {result.error && !result.already_used && (
+            {result.error && !result.already_used && !result.rate_limited && (
               <p className="text-sm text-red-400 mt-3 bg-red-500/10 rounded-xl px-4 py-2">{result.error}</p>
             )}
             {result.plus_one && (
@@ -384,16 +406,23 @@ export default function DoormanScanner({ doorLink = null }) {
             {result.status && !result.checked_in && (
               <p className="text-xs text-zinc-500 mt-2 uppercase tracking-wider">Status: {result.status}</p>
             )}
+            {result.valid && result.notice && (
+              <p className="text-sm text-zinc-200 mt-3 bg-zinc-500/20 rounded-xl px-4 py-2">{result.notice}</p>
+            )}
           </div>
 
           <div className="w-full max-w-sm mt-6 space-y-3">
-            {result.valid && !result.checked_in && (
+            {/* One main button: Check In for a valid pass, Try again when the
+                server asked a scanner link to slow down. */}
+            {((result.valid && !result.checked_in) || result.rate_limited) && (
               <Button
-                className="w-full h-14 rounded-xl font-bold text-lg bg-emerald-600 hover:bg-emerald-500"
-                onClick={handleCheckInAction}
+                className={`w-full h-14 rounded-xl font-bold text-lg ${result.rate_limited ? "" : "bg-emerald-600 hover:bg-emerald-500"}`}
+                onClick={result.rate_limited ? retryScan : handleCheckInAction}
                 disabled={processing}
               >
-                {processing ? "Checking in..." : "✓ Check In Guest"}
+                {result.rate_limited
+                  ? (processing ? "Checking..." : "Try again")
+                  : (processing ? "Checking in..." : "✓ Check In Guest")}
               </Button>
             )}
             <Button

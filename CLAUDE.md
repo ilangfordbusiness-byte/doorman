@@ -115,6 +115,9 @@ supabase/
                      doorLink.ts (door scanner links: token format, the rule for
                      when a link works, resolveDoorLink; used by doorLinks and
                      validateQR),
+                     doorRate.ts (rate limit for requests that come with a
+                     scanner link: the two limits and the one SQL call that
+                     counts; signed-in callers never go through it),
                      eventTime.ts (event wall-clock helpers in the event's zone)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
   templates/         Branded auth emails (confirmation, recovery, email change);
@@ -146,7 +149,7 @@ dev.sh               One-command local stack
 | `/invite/:code` | InvitePage | invitee |
 | `/pass/:id` | GuestPass (QR) | guest |
 | `/scanner` | DoormanScanner | host, co-host, staff |
-| `/scan` | DoorLinkScanner (DoormanScanner in link mode: scan and check in for one event, nothing else) | anyone who holds a door scanner link; no session needed |
+| `/scan` | DoorLinkScanner (DoormanScanner in link mode: scan and check in for one event, nothing else; the token is in the URL fragment only, `/scan#<token>`) | anyone who holds a door scanner link; no session needed |
 | `/business/*` | Business account pages | business owners and team members |
 | `/business/:id/invite` | BusinessInvite (accept/decline a team invite) | invitee |
 | `/admin` | Admin | super-admin |
@@ -161,7 +164,8 @@ Money and side effects live here: `createTicketCheckout`, `ticketWebhook`
 `acceptTicketTransfer`), `validateQR` (door check-in; a caller is a signed-in
 staff member, or a door scanner link in the `x-door-link` header), `doorLinks`
 (door scanner links: `create` / `list` / `revoke` for the event's managers,
-`info` for the link holder), `sendTicketEmail`,
+`info` for the link holder; `info` and link scans are rate limited and answer
+HTTP 429 over the limit), `sendTicketEmail`,
 notifications (`notifyEventCreated`, `notifyEventUpdate`, `notifyChatMessage`,
 `sendEventReminders`, `sendNewEventsDigest` weekly on Thursdays),
 `announcePush` (one-off push to every device, run by hand; dry run unless
@@ -197,6 +201,15 @@ and it can undo only its own check-ins. Such a check-in sets
 `doorLinks` and `validateQR` keep `verify_jwt = true`: signed out, supabase-js
 sends the anon key as the bearer, which the gateway accepts. `/scan` is not in
 the universal-link list on purpose, so the link always opens in the browser.
+Requests that come with a link are rate limited (`_shared/doorRate.ts`, SQL
+function `door_link_rate_gate`, table `door_rate_counters`): 300 a minute for
+one link, and 20 a minute for one address that sends tokens that are not a
+link's token. Over the limit the answer is HTTP 429 with `rate_limited: true`.
+A wrong token never blocks a right one, and signed-in staff are not counted.
+The `/scan` page has four plain screens with no camera: the link is incomplete
+(no token, or one that lost characters), does not work (a whole token that is
+not a link), has been turned off (revoked, event over or cancelled, also in
+the middle of scanning), and too many attempts.
 
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends

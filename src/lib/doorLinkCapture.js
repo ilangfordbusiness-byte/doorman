@@ -23,16 +23,25 @@ function store(token) {
   } catch { /* storage blocked */ }
 }
 
+// The token in a URL fragment ("#<token>"), or null. Text that a chat app or a
+// sentence put after the link is ignored when it cannot be part of a token:
+// "#<token>." and "#<token>?utm_source=x" give the token. A fragment that is
+// too short, or too long with token characters, gives null: the server would
+// refuse it, and the page says that the link is incomplete.
+export function tokenFromFragment(hash) {
+  const m = /^#?([A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_-].*)?$/s.exec(typeof hash === "string" ? hash : "");
+  return m ? m[1] : null;
+}
+
 // True when the URL had a fragment to take.
 export function captureDoorLinkFromUrl() {
   if (typeof window === "undefined") return false;
   const { pathname, search, hash } = window.location;
-  if (pathname !== "/scan" || !hash || hash === "#") return false;
-  const token = hash.slice(1);
+  if (!/^\/scan\/?$/.test(pathname) || !hash || hash === "#") return false;
   // A new link replaces the old one. A fragment that is not a token clears it:
   // a link that lost characters when it was copied must say so, and not open
   // the scanner of an earlier link without a word.
-  store(TOKEN_RE.test(token) ? token : null);
+  store(tokenFromFragment(hash));
   try {
     window.history.replaceState(window.history.state, "", pathname + search);
   } catch { /* the token is stored; the address bar keeps it until a reload */ }

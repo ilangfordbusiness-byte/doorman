@@ -2185,6 +2185,111 @@ begin
     select checked_in_via_link into v_dl_stamp from public.guestlist_entries where id = v_dl_entry;
     if v_dl_stamp is not null then raise exception 'FAIL: link stamp kept after the check-in was undone'; end if;
 
+    -- ---- rate limit for scanner links: door_link_rate_gate ----
+    declare
+      v_rl_link2 uuid;
+      v_rl_token2 text := 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD';
+      v_rl_unknown text := 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE';
+      v_rl_ans text;
+      v_rl_bucket bigint;
+      i int;
+    begin
+      execute 'reset role';
+      insert into public.event_door_links (event_id, label, token, created_by)
+        values (v_dl_ev, 'Side door', v_rl_token2, dave) returning id into v_rl_link2;
+      delete from public.door_rate_counters;
+
+      -- clients cannot count, read or clear. Whether the call is refused or
+      -- runs into RLS, the result is the same: no counter row from a client.
+      for v_p in select * from (values (dave, 'dave@test.dev'), (bob, 'bob@test.dev')) as t(uid, mail) loop
+        perform pg_temp.impersonate(v_p.uid, v_p.mail);
+        begin
+          perform public.door_link_rate_gate(v_dl_token, '203.0.113.1', 100, 100);
+          raise exception 'FAIL: % called door_link_rate_gate', v_p.mail;
+        exception when insufficient_privilege then null;
+        end;
+        begin
+          select count(*) into v_dl_n from public.door_rate_counters;
+          if v_dl_n <> 0 then raise exception 'FAIL: % read door_rate_counters', v_p.mail; end if;
+        exception when insufficient_privilege then null;
+        end;
+        begin
+          insert into public.door_rate_counters (bucket, key, hits) values (1, 'x', 1);
+          raise exception 'FAIL: % inserted into door_rate_counters', v_p.mail;
+        exception when insufficient_privilege then null;
+        end;
+      end loop;
+      perform pg_temp.go_anon();
+      begin
+        perform public.door_link_rate_gate(v_dl_token, '203.0.113.1', 100, 100);
+        raise exception 'FAIL: anon called door_link_rate_gate';
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        insert into public.door_rate_counters (bucket, key, hits) values (1, 'x', 1);
+        raise exception 'FAIL: anon inserted into door_rate_counters';
+      exception when insufficient_privilege then null;
+      end;
+      execute 'reset role';
+      select count(*) into v_dl_n from public.door_rate_counters;
+      if v_dl_n <> 0 then raise exception 'FAIL: a client left % rate counter rows', v_dl_n; end if;
+      perform pg_temp.ok('door rate limit: clients cannot call the gate or touch the counters');
+
+      -- the counts are for one minute: do not start in the last seconds of one
+      if extract(second from clock_timestamp()) > 50 then perform pg_sleep(11); end if;
+      v_rl_bucket := floor(extract(epoch from clock_timestamp()) / 60);
+
+      -- a known token: 'ok' up to the limit, then 'limited'
+      for i in 1..3 loop
+        v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+        if v_rl_ans <> 'ok' then raise exception 'FAIL: known token, request % of 3 gave %', i, v_rl_ans; end if;
+      end loop;
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: known token over its limit gave %', v_rl_ans; end if;
+      -- from another address the same link is still limited: the count is the link's
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.99', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: the link limit was reset by a new address (%)', v_rl_ans; end if;
+      -- another link has its own count
+      v_rl_ans := public.door_link_rate_gate(v_rl_token2, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: a second link was limited by the first (%)', v_rl_ans; end if;
+
+      -- an unknown token: 'unknown' up to the address limit, then 'limited'
+      for i in 1..2 loop
+        v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+        if v_rl_ans <> 'unknown' then raise exception 'FAIL: unknown token, request % of 2 gave %', i, v_rl_ans; end if;
+      end loop;
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: unknown token over the address limit gave %', v_rl_ans; end if;
+      -- no token at all (a malformed one) counts the same way
+      v_rl_ans := public.door_link_rate_gate(null, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: a null token was not counted with the address (%)', v_rl_ans; end if;
+      -- another address has its own count
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.8', 3, 2);
+      if v_rl_ans <> 'unknown' then raise exception 'FAIL: a second address was limited by the first (%)', v_rl_ans; end if;
+      -- a limited address does not block a working link from that address
+      v_rl_ans := public.door_link_rate_gate(v_rl_token2, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: wrong tokens from an address blocked a good link (%)', v_rl_ans; end if;
+
+      -- one row for each key, in this minute; the address is not stored as written
+      select count(*) into v_dl_n from public.door_rate_counters where bucket = v_rl_bucket;
+      if v_dl_n <> 4 then raise exception 'FAIL: expected 4 counter rows in this minute, found %', v_dl_n; end if;
+      if (select hits from public.door_rate_counters where key = 'l:' || v_dl_link::text) <> 5 then
+        raise exception 'FAIL: the link counter should be at 5';
+      end if;
+      if exists (select 1 from public.door_rate_counters where key like '%203.0.113%') then
+        raise exception 'FAIL: an address is stored as written';
+      end if;
+
+      -- the next minute starts from zero (the rows move back one minute here)
+      update public.door_rate_counters set bucket = bucket - 1;
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: the link was still limited in the next minute (%)', v_rl_ans; end if;
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'unknown' then raise exception 'FAIL: the address was still limited in the next minute (%)', v_rl_ans; end if;
+      delete from public.door_rate_counters;
+      perform pg_temp.ok('door rate limit: counts for each link and for each address with a wrong token, one minute at a time');
+    end;
+
     -- deleting the event removes its links
     delete from public.events where id = v_dl_ev;
     select count(*) into v_dl_n from public.event_door_links where id = v_dl_link;

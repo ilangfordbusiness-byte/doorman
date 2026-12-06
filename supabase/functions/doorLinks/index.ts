@@ -14,7 +14,8 @@
 // role only. Tokens go to managers only, and only for links that still work.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
-import { doorLinkExpiresAt, doorLinkState, newDoorToken, resolveDoorLink } from '../_shared/doorLink.ts';
+import { doorLinkExpiresAt, doorLinkState, newDoorToken, resolveDoorLink, unknownDoorLink } from '../_shared/doorLink.ts';
+import { doorRateGate, doorRateLimitedBody } from '../_shared/doorRate.ts';
 
 const MAX_LABEL = 60;
 // Working links for one event. A door has a few scanners, not hundreds.
@@ -74,8 +75,15 @@ Deno.serve(async (req) => {
 
     // The scanner page asks what the link is for. The token is the permission;
     // a link that does not work gets its state and nothing about the event.
+    // Counted like a scan (_shared/doorRate.ts): for each link, and for each
+    // address that sends tokens we do not know.
     if (action === 'info') {
-      const check = await resolveDoorLink(svc, body.token);
+      const gate = await doorRateGate(svc, req, body.token);
+      if (gate === 'limited') {
+        const limited = doorRateLimitedBody();
+        return json({ state: 'limited', ...limited }, 429, { 'Retry-After': String(limited.retry_after) });
+      }
+      const check = gate === 'unknown' ? unknownDoorLink() : await resolveDoorLink(svc, body.token);
       if (check.state !== 'ok') return json({ state: check.state, error: check.error });
       return json({
         state: 'ok',

@@ -8,9 +8,11 @@
 // request with the `x-door-link` header is judged by that link alone, and any
 // user session on it is ignored. A link holder can validate and check in passes
 // of the link's event only, has no name-based check-in, gets no guest email,
-// and can undo only a check-in made through the same link.
+// and can undo only a check-in made through the same link. Link requests are
+// rate limited (_shared/doorRate.ts); requests from signed-in staff are not.
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
-import { DOOR_LINK_HEADER, doorLinkStatus, resolveDoorLink, touchDoorLink } from '../_shared/doorLink.ts';
+import { DOOR_LINK_HEADER, doorLinkStatus, resolveDoorLink, touchDoorLink, unknownDoorLink } from '../_shared/doorLink.ts';
+import { doorRateGate, doorRateLimitedBody } from '../_shared/doorRate.ts';
 import { eventZone } from '../_shared/eventTime.ts';
 import { COMPACT_SIG_CHARS, parseQrData } from '../_shared/qrCode.ts';
 import { LIVE_QR_TOL, LIVE_QR_VERSION, liveQrSig, liveQrWindow, sigEqual } from '../_shared/tickets.ts';
@@ -29,7 +31,13 @@ Deno.serve(async (req) => {
     let door: any = null;
     const linkToken = req.headers.get(DOOR_LINK_HEADER);
     if (linkToken !== null) {
-      const check = await resolveDoorLink(svc, linkToken);
+      // Link requests are counted (one SQL call); signed-in staff are not.
+      const gate = await doorRateGate(svc, req, linkToken);
+      if (gate === 'limited') {
+        const limited = doorRateLimitedBody();
+        return json(limited, 429, { 'Retry-After': String(limited.retry_after) });
+      }
+      const check = gate === 'unknown' ? unknownDoorLink() : await resolveDoorLink(svc, linkToken);
       if (check.state !== 'ok') {
         return json({ valid: false, link_state: check.state, error: check.error }, doorLinkStatus(check.state));
       }
