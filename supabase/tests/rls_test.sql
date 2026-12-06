@@ -2508,5 +2508,305 @@ begin
   end;
   perform pg_temp.ok('event_door_links is service-role only; the link stamp is hidden and cleared on undo');
 
+
+  -- ---- signed-out visitors (anon): no table privilege they do not need ----
+  -- (20261212120000_revoke_anon_remaining). Every assertion is on a result:
+  -- what anon holds, what anon gets back, what is in the table afterwards.
+  -- None depends on a statement being refused or not refused, so the block
+  -- passes whatever default privileges the platform gives.
+  declare
+    u1 uuid := 'b1b1b1b1-b1b1-41b1-b1b1-b1b1b1b1b1b1';
+    u2 uuid := 'b2b2b2b2-b2b2-42b2-b2b2-b2b2b2b2b2b2';
+    v_ra_ev uuid; v_ra_draft uuid; v_ra_biz uuid; v_ra_tier uuid; v_ra_entry uuid;
+    v_ra_invite text; v_ra_code text;
+    v_tbl text; v_priv text;
+    v_n bigint; v_n0 bigint; v_seen bigint; v_moved bigint;
+    v_row jsonb; v_json jsonb; v_name text;
+    v_none text[] := array['profiles', 'business_accounts', 'business_members',
+      'event_co_hosts', 'event_staff', 'event_dj_lineup', 'event_messages',
+      'friend_requests', 'guestlist_entries', 'promo_codes', 'ticket_orders',
+      'ticket_transfers'];
+    v_read text[] := array['events', 'ticket_tiers', 'app_config', 'business_public'];
+    v_all_privs text[] := array['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
+    v_write_privs text[] := array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'];
+  begin
+    execute 'reset role';
+    if current_setting('server_version_num')::int >= 170000 then
+      v_all_privs := v_all_privs || 'MAINTAIN'::text;
+      v_write_privs := v_write_privs || 'MAINTAIN'::text;
+    end if;
+
+    -- fixtures: two users, a business, a public published event with a tier, a
+    -- draft, and one row in every table that anon must not read
+    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                            email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                            created_at, updated_at)
+    select '00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authenticated',
+           u.mail, '', now(), '{}', json_build_object('full_name', u.nm)::jsonb, now(), now()
+    from (values (u1, 'anon.host@revoke.test', 'Revoke Host'),
+                 (u2, 'anon.guest@revoke.test', 'Revoke Guest')) as u(id, mail, nm);
+    insert into public.business_accounts (owner_id, business_email, business_name, description)
+      values (u1, 'biz@revoke.test', 'Revoke Biz', 'as written by the owner') returning id into v_ra_biz;
+    insert into public.business_members (business_id, email, user_id, status)
+      values (v_ra_biz, 'anon.guest@revoke.test', u2, 'accepted');
+    insert into public.events (host_id, business_id, title, date, start_time, status, is_public, venue_name, slug)
+      values (u1, v_ra_biz, 'Revoke Night', current_date + 30, '21:00', 'published', true, 'Revoke Hall', 'revoke-night')
+      returning id, invite_code into v_ra_ev, v_ra_invite;
+    insert into public.events (host_id, title, date, start_time, status)
+      values (u1, 'Revoke Draft', current_date + 31, '21:00', 'draft') returning id into v_ra_draft;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+      values (v_ra_ev, 'General', 1000, 10) returning id into v_ra_tier;
+    insert into public.event_co_hosts (event_id, email, user_id, status)
+      values (v_ra_ev, 'anon.guest@revoke.test', u2, 'accepted');
+    insert into public.event_staff (event_id, email, name, role)
+      values (v_ra_ev, 'door@revoke.test', 'Door Person', 'doorman');
+    insert into public.event_dj_lineup (event_id, dj_name, sort_order) values (v_ra_ev, 'DJ Revoke', 0);
+    insert into public.event_messages (event_id, sender_id, text) values (v_ra_ev, u1, 'hello');
+    insert into public.friend_requests (sender_id, receiver_id, status) values (u1, u2, 'accepted');
+    insert into public.guestlist_entries (event_id, guest_email, guest_user_id, guest_name, status)
+      values (v_ra_ev, 'anon.guest@revoke.test', u2, 'Revoke Guest', 'approved') returning id into v_ra_entry;
+    insert into public.promo_codes (event_id, code, discount_percent, max_uses)
+      values (v_ra_ev, 'REVOKE10', 10, 5);
+    insert into public.ticket_orders (event_id, tier_id, guest_user_id, guest_email, unit_price_minor, paid_minor, status)
+      values (v_ra_ev, v_ra_tier, u2, 'anon.guest@revoke.test', 1000, 1000, 'paid');
+    insert into public.ticket_transfers (guestlist_entry_id, event_id, sender_id, recipient_email)
+      values (v_ra_entry, v_ra_ev, u2, 'someone@revoke.test');
+    insert into public.promoters (event_id, name, commission_type, commission_percent, link_name)
+      values (v_ra_ev, 'Revoke Promoter', 'percent', 0, 'revoker') returning tracking_code into v_ra_code;
+
+    -- 1. tables anon needs nothing from: no privilege, no row, no change
+    foreach v_tbl in array v_none
+    loop
+      execute 'reset role';
+      execute format('select count(*) from public.%I', v_tbl) into v_n0;
+      if v_n0 = 0 then raise exception 'FAIL: test setup, public.% must have a row', v_tbl; end if;
+      foreach v_priv in array v_all_privs
+      loop
+        if has_table_privilege('anon', 'public.' || v_tbl, v_priv) then
+          raise exception 'FAIL: anon holds % on public.%', v_priv, v_tbl;
+        end if;
+      end loop;
+      if has_any_column_privilege('anon', 'public.' || v_tbl, 'SELECT, INSERT, UPDATE, REFERENCES') then
+        raise exception 'FAIL: anon holds a column privilege on public.%', v_tbl;
+      end if;
+      -- a copy of a real row under a new id: a row the table would take
+      execute format('select to_jsonb(t) || jsonb_build_object(''id'', gen_random_uuid()) from public.%I t limit 1', v_tbl)
+        into v_row;
+
+      perform pg_temp.go_anon();
+      begin
+        execute format('select count(*) from public.%I', v_tbl) into v_seen;
+      exception when insufficient_privilege then v_seen := 0;
+      end;
+      if v_seen <> 0 then raise exception 'FAIL: anon saw % row(s) of public.%', v_seen, v_tbl; end if;
+      begin
+        execute format('insert into public.%I select * from jsonb_populate_record(null::public.%I, $1)', v_tbl, v_tbl)
+          using v_row;
+      exception when others then null;
+      end;
+      v_moved := 0;
+      begin
+        execute format('update public.%I set id = id', v_tbl);
+        get diagnostics v_moved = row_count;
+      exception when insufficient_privilege then null;
+      end;
+      if v_moved <> 0 then raise exception 'FAIL: anon updated % row(s) of public.%', v_moved, v_tbl; end if;
+      v_moved := 0;
+      begin
+        execute format('delete from public.%I', v_tbl);
+        get diagnostics v_moved = row_count;
+      exception when insufficient_privilege then null;
+      end;
+      if v_moved <> 0 then raise exception 'FAIL: anon deleted % row(s) of public.%', v_moved, v_tbl; end if;
+
+      execute 'reset role';
+      execute format('select count(*) from public.%I', v_tbl) into v_n;
+      if v_n <> v_n0 then
+        raise exception 'FAIL: public.% had % rows, has % after anon insert/update/delete', v_tbl, v_n0, v_n;
+      end if;
+    end loop;
+    perform pg_temp.ok('anon holds no privilege on 12 tables it does not need, sees no row and changes none');
+
+    -- 2. the guestlist view: nothing for anon, and nothing written through it
+    execute 'reset role';
+    select count(*) into v_n0 from public.guestlist_entries;
+    foreach v_priv in array v_all_privs
+    loop
+      if has_table_privilege('anon', 'public.guestlist_entries_view', v_priv) then
+        raise exception 'FAIL: anon holds % on public.guestlist_entries_view', v_priv;
+      end if;
+    end loop;
+    perform pg_temp.go_anon();
+    begin
+      select count(*) into v_seen from public.guestlist_entries_view;
+    exception when insufficient_privilege then v_seen := 0;
+    end;
+    if v_seen <> 0 then raise exception 'FAIL: anon saw % row(s) of guestlist_entries_view', v_seen; end if;
+    begin
+      update public.guestlist_entries_view set guest_name = 'changed by anon';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      delete from public.guestlist_entries_view;
+    exception when insufficient_privilege then null;
+    end;
+    execute 'reset role';
+    select count(*) into v_n from public.guestlist_entries;
+    if v_n <> v_n0 or exists (select 1 from public.guestlist_entries where guest_name = 'changed by anon') then
+      raise exception 'FAIL: anon changed the guestlist through guestlist_entries_view';
+    end if;
+    perform pg_temp.ok('anon holds no privilege on guestlist_entries_view and writes nothing through it');
+
+    -- 3. what anon reads stays readable, and is read-only
+    foreach v_tbl in array v_read
+    loop
+      foreach v_priv in array v_write_privs
+      loop
+        if has_table_privilege('anon', 'public.' || v_tbl, v_priv) then
+          raise exception 'FAIL: anon holds % on public.%', v_priv, v_tbl;
+        end if;
+      end loop;
+      if has_any_column_privilege('anon', 'public.' || v_tbl, 'INSERT, UPDATE, REFERENCES') then
+        raise exception 'FAIL: anon holds a column write privilege on public.%', v_tbl;
+      end if;
+    end loop;
+
+    perform pg_temp.go_anon();
+    select count(*) into v_seen from public.events where id in (v_ra_ev, v_ra_draft);
+    if v_seen <> 1 then raise exception 'FAIL: anon should read the published event and not the draft, saw %', v_seen; end if;
+    select title into v_name from public.events where slug = 'revoke-night';
+    if v_name is distinct from 'Revoke Night' then raise exception 'FAIL: anon cannot read a published event by slug'; end if;
+    select count(*) into v_seen from public.ticket_tiers where event_id = v_ra_ev;
+    if v_seen <> 1 then raise exception 'FAIL: anon should read 1 tier of a published event, saw %', v_seen; end if;
+    select count(*) into v_seen from public.app_config;
+    if v_seen <> 1 then raise exception 'FAIL: anon cannot read app_config'; end if;
+    select business_name into v_name from public.business_public where id = v_ra_biz;
+    if v_name is distinct from 'Revoke Biz' then raise exception 'FAIL: anon cannot read business_public'; end if;
+
+    -- writes by anon change nothing, in the tables and through the view
+    begin
+      update public.business_public set description = 'changed by anon', business_name = 'changed by anon';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      delete from public.business_public;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      insert into public.business_public (id, business_name) values (gen_random_uuid(), 'made by anon');
+    exception when others then null;
+    end;
+    begin
+      update public.events set title = 'changed by anon';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      delete from public.events;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      update public.ticket_tiers set price_minor = 0, quantity = 9999;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      delete from public.ticket_tiers;
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (v_ra_ev, 'made by anon', 0, 1);
+    exception when others then null;
+    end;
+    begin
+      update public.app_config set ios_min_version = '99.0.0';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      delete from public.app_config;
+    exception when insufficient_privilege then null;
+    end;
+    execute 'reset role';
+    if exists (select 1 from public.business_accounts
+                where description = 'changed by anon' or business_name in ('changed by anon', 'made by anon'))
+       or (select description from public.business_accounts where id = v_ra_biz) is distinct from 'as written by the owner' then
+      raise exception 'FAIL: anon wrote to business_accounts through business_public';
+    end if;
+    if not exists (select 1 from public.business_accounts where id = v_ra_biz) then
+      raise exception 'FAIL: anon deleted a business through business_public';
+    end if;
+    if (select title from public.events where id = v_ra_ev) is distinct from 'Revoke Night'
+       or not exists (select 1 from public.events where id = v_ra_draft) then
+      raise exception 'FAIL: anon changed or deleted an event';
+    end if;
+    if (select count(*) from public.ticket_tiers where event_id = v_ra_ev) <> 1
+       or (select price_minor from public.ticket_tiers where id = v_ra_tier) <> 1000 then
+      raise exception 'FAIL: anon changed the ticket tiers';
+    end if;
+    if (select count(*) from public.app_config) <> 1
+       or (select ios_min_version from public.app_config) is not distinct from '99.0.0' then
+      raise exception 'FAIL: anon changed app_config';
+    end if;
+    perform pg_temp.ok('anon still reads published events, tiers, app_config and business_public, and writes none of them');
+
+    -- 4. the signed-out lookups still work: they read as their owner
+    perform pg_temp.go_anon();
+    if (select event_id from public.resolve_short_link('revoke-night')) is distinct from v_ra_ev then
+      raise exception 'FAIL: anon resolve_short_link(slug) no longer gives the event';
+    end if;
+    if (select tracking_code from public.resolve_short_link('revoke-night', 'revoker')) is distinct from v_ra_code then
+      raise exception 'FAIL: anon resolve_short_link(slug, name) no longer gives the tracking code';
+    end if;
+    v_json := public.resolve_promoter_ref(v_ra_ev, v_ra_code, true);
+    if (v_json ->> 'valid')::boolean is not true then
+      raise exception 'FAIL: anon resolve_promoter_ref no longer gives the promoter: %', v_json;
+    end if;
+    v_json := public.get_event_by_invite(v_ra_invite);
+    if (v_json ->> 'id')::uuid is distinct from v_ra_ev then
+      raise exception 'FAIL: anon get_event_by_invite no longer gives the event: %', v_json;
+    end if;
+    v_json := public.get_event_people(v_ra_ev);
+    if v_json ->> 'host_name' is distinct from 'Revoke Biz'
+       or jsonb_array_length(v_json -> 'dj_lineup') <> 1
+       or jsonb_array_length(v_json -> 'co_hosts') <> 1 then
+      raise exception 'FAIL: anon get_event_people no longer gives host, DJ and co-host: %', v_json;
+    end if;
+    if (select venue_name from public.get_events_location(array[v_ra_ev])) is distinct from 'Revoke Hall' then
+      raise exception 'FAIL: anon get_events_location no longer gives the venue of a public event';
+    end if;
+    execute 'reset role';
+    if (select clicks from public.promoters where tracking_code = v_ra_code) <> 1 then
+      raise exception 'FAIL: an anon promoter click was not counted';
+    end if;
+    perform pg_temp.ok('anon lookups still work: short link, promoter ref (click counted), invite, people, location');
+
+    -- 5. signed-in users are not affected: they keep their reads
+    perform pg_temp.impersonate(u2, 'anon.guest@revoke.test');
+    if (select count(*) from public.guestlist_entries_view where id = v_ra_entry) <> 1 then
+      raise exception 'FAIL: a guest no longer reads their own guestlist entry';
+    end if;
+    if (select count(*) from public.ticket_orders where event_id = v_ra_ev) <> 1 then
+      raise exception 'FAIL: a buyer no longer reads their own order';
+    end if;
+    if (select count(*) from public.profiles where id in (u1, u2)) <> 2 then
+      raise exception 'FAIL: a signed-in user no longer reads profiles';
+    end if;
+    perform pg_temp.impersonate(u1, 'anon.host@revoke.test');
+    if (select count(*) from public.business_accounts where id = v_ra_biz) <> 1
+       or (select count(*) from public.event_staff where event_id = v_ra_ev) <> 1
+       or (select count(*) from public.promo_codes where event_id = v_ra_ev) <> 1 then
+      raise exception 'FAIL: a host no longer reads their business, staff or promo codes';
+    end if;
+    perform pg_temp.ok('signed-in guest and host keep their reads');
+
+    -- clean up, so nothing here reaches the later suites
+    execute 'reset role';
+    delete from public.ticket_transfers where event_id = v_ra_ev;
+    delete from public.ticket_orders where event_id = v_ra_ev;
+    delete from public.events where id in (v_ra_ev, v_ra_draft);
+    delete from public.business_accounts where id = v_ra_biz;
+    delete from auth.users where id in (u1, u2);
+    if exists (select 1 from public.profiles where id in (u1, u2)) then
+      raise exception 'FAIL: test cleanup left a profile behind';
+    end if;
+  end;
   execute 'reset role';
 end $test$;
