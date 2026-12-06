@@ -1558,18 +1558,31 @@ begin
        or (select link_name from public.promoters where id = v_sl_p) <> 'reframe' then
       raise exception 'FAIL: non-manager changed a slug or a link name';
     end if;
-    -- anon has no write access at all
+    -- anon cannot write either name. Whether the attempt is refused outright
+    -- (no table privilege) or matches no row (RLS) depends on the platform's
+    -- default privileges, so the assertion is on the result: nothing changed.
     perform pg_temp.go_anon();
     begin
       update public.events set slug = 'anon-slug' where id = v_sl_ev;
-      raise exception 'FAIL: anon updated events.slug';
     exception when insufficient_privilege then null;
     end;
     begin
       update public.promoters set link_name = 'anon' where id = v_sl_p;
-      raise exception 'FAIL: anon updated promoters.link_name';
     exception when insufficient_privilege then null;
     end;
+    begin
+      insert into public.promoters (event_id, name, commission_percent, link_name)
+        values (v_sl_ev, 'Anon', 10, 'anon');
+      raise exception 'FAIL: anon inserted a promoter';
+    exception when insufficient_privilege then null;
+    end;
+    execute 'reset role';
+    if (select slug from public.events where id = v_sl_ev) <> 'white-party'
+       or (select link_name from public.promoters where id = v_sl_p) <> 'reframe'
+       or exists (select 1 from public.promoters where event_id = v_sl_ev and name = 'Anon') then
+      raise exception 'FAIL: anon changed a slug or a link name';
+    end if;
+    perform pg_temp.go_anon();
     perform pg_temp.ok('short links: non-managers and anon cannot set a slug or link name');
 
     -- anon resolves: event + active promoter gives the tracking code
@@ -1606,9 +1619,12 @@ begin
     if (select slug from public.events where id = v_sl_ev) <> 'white-party' then
       raise exception 'FAIL: anon cannot read a published event slug';
     end if;
+    -- anon sees no promoter row: either the read is refused (no table
+    -- privilege) or RLS returns nothing. Both keep the rows hidden.
     begin
-      perform 1 from public.promoters where event_id = v_sl_ev;
-      raise exception 'FAIL: anon read promoters';
+      if exists (select 1 from public.promoters where event_id = v_sl_ev) then
+        raise exception 'FAIL: anon read promoters';
+      end if;
     exception when insufficient_privilege then null;
     end;
     perform pg_temp.ok('short links: anon resolves slug and slug + name; unknown or draft gives no row');
