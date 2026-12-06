@@ -297,6 +297,9 @@ in Mailpit at http://127.0.0.1:54324.
   `20261211120000_signup_email_ownership.sql`). Never link rows or copy
   sign-up details to an unconfirmed account, and never confirm an address
   through a path that skips those triggers.
+- **Accounts are never deleted automatically.** There is no job that removes
+  unconfirmed accounts (`20261215120000_no_account_purge.sql` removed the one
+  that `20261211120000` added), by the owner's decision. Do not add one.
 - **Phones are normalized** through `src/lib/phone.js` at the data-layer choke
   points. Matching elsewhere is exact string equality, so never bypass it.
 - **A phone number never grants door-staff access.** `profiles.phone` is not
