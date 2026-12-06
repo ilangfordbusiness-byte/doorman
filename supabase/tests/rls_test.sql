@@ -2508,5 +2508,23 @@ begin
   end;
   perform pg_temp.ok('event_door_links is service-role only; the link stamp is hidden and cleared on undo');
 
+  -- The two views are read models: no client role may write through them
+  -- (a write through a view is not checked by the base table's RLS).
+  execute 'reset role';
+  if exists (
+    select 1
+      from unnest(array['anon', 'authenticated']) r(role),
+           unnest(array['public.business_public', 'public.guestlist_entries_view']) v(rel),
+           unnest(array['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) p(priv)
+     where has_table_privilege(r.role, v.rel, p.priv)
+  ) then
+    raise exception 'FAIL: a client role can write through a view';
+  end if;
+  if not has_table_privilege('anon', 'public.business_public', 'SELECT')
+     or not has_table_privilege('authenticated', 'public.guestlist_entries_view', 'SELECT') then
+    raise exception 'FAIL: a view lost its read access';
+  end if;
+  perform pg_temp.ok('views are read-only for anon and authenticated');
+
   execute 'reset role';
 end $test$;
