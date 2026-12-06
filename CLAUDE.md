@@ -130,6 +130,8 @@ Money and side effects live here: `createTicketCheckout`, `ticketWebhook`
 `acceptTicketTransfer`), `validateQR` (door check-in), `sendTicketEmail`,
 notifications (`notifyEventCreated`, `notifyEventUpdate`, `notifyChatMessage`,
 `sendEventReminders`, `sendNewEventsDigest` weekly on Thursdays),
+`announcePush` (one-off push to every device, run by hand; dry run unless
+the body carries `confirm: "send"`),
 `unsubscribeEmail` (email opt-out, HMAC-token auth),
 `autoCheckoutGuests` (cron), `acceptCoHost`, business team invites
 (`inviteBusinessMember` emails the invite, owner-only; `acceptBusinessMember`),
