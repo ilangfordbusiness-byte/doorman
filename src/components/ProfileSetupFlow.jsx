@@ -80,10 +80,17 @@ export default function ProfileSetupFlow({ me, children }) {
 
   const counter = steps.length > 1 ? `Step ${steps.indexOf(step) + 1} of ${steps.length}` : null;
 
-  function shell(icon, iconWrap, title, subtitle, body) {
+  // `skip` (optional steps only) adds a corner Skip button and an "Optional" tag.
+  function shell(icon, iconWrap, title, subtitle, body, skip) {
     return (
       <div className="fixed inset-0 overflow-y-auto bg-background screen-scroll">
-        <div className="screen-fill flex flex-col items-center justify-center px-6 py-8">
+        <div className="relative screen-fill flex flex-col items-center justify-center px-6 py-8">
+        {skip && (
+          <button type="button" onClick={skip} disabled={saving}
+            className="absolute top-4 right-5 h-9 px-4 rounded-full bg-white/10 border border-white/15 text-sm font-semibold text-foreground hover:bg-white/15 transition-colors disabled:opacity-50">
+            Skip
+          </button>
+        )}
         <div className="w-full max-w-sm">
           <div className="flex items-center gap-2 mb-8 justify-center">
             <img src="/logo-256.png" alt="DoorMan" className="w-12 h-12 object-contain" />
@@ -92,7 +99,14 @@ export default function ProfileSetupFlow({ me, children }) {
           <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-5 mx-auto ${iconWrap}`}>
             {icon}
           </div>
-          <h1 className="font-heading font-bold text-2xl text-center mb-1">{title}</h1>
+          {skip ? (
+            <div className="flex items-center justify-center gap-2 mb-1">
+              <h1 className="font-heading font-bold text-2xl text-center">{title}</h1>
+              <span className="rounded-full bg-white/10 text-muted-foreground text-[11px] font-semibold px-2 py-0.5">Optional</span>
+            </div>
+          ) : (
+            <h1 className="font-heading font-bold text-2xl text-center mb-1">{title}</h1>
+          )}
           <p className="text-muted-foreground text-sm text-center mb-7">{subtitle}</p>
           {body}
           {counter && <p className="text-xs text-muted-foreground text-center mt-4">{counter}</p>}
@@ -163,7 +177,7 @@ export default function ProfileSetupFlow({ me, children }) {
   // avatar
   return shell(
     <Camera className="w-6 h-6 text-primary" />, "bg-primary/15",
-    "Add a profile picture", "Put a face to your name — people recognise you on guestlists and your friends can find you. It only takes a second.",
+    "Add a profile picture", "Helps friends and hosts recognise you. You can add one later from your profile.",
     <>
       <input ref={fileRef} type="file" accept="image/*" className="hidden"
         onChange={(e) => { const f = e.target.files?.[0]; if (f) setPhotoFile(f); e.target.value = ""; }} />
@@ -177,13 +191,14 @@ export default function ProfileSetupFlow({ me, children }) {
         onClick={() => cameraRef.current?.click()} disabled={saving}>
         <Camera className="w-4 h-4" /> Take a photo
       </Button>
-      <button onClick={dismissAvatar} disabled={saving}
-        className="block mx-auto mt-4 text-xs text-muted-foreground/50 hover:text-muted-foreground transition-colors">
+      <Button variant="ghost" className="w-full h-12 rounded-xl font-semibold text-base mt-2 bg-white/[0.06] text-foreground/85 hover:bg-white/10"
+        onClick={dismissAvatar} disabled={saving}>
         Skip for now
-      </button>
+      </Button>
       {photoFile && (
         <ProfilePictureEditor file={photoFile} onSave={saveAvatar} onClose={() => setPhotoFile(null)} />
       )}
-    </>
+    </>,
+    dismissAvatar
   );
 }
