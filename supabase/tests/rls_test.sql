@@ -3286,5 +3286,291 @@ begin
     delete from public.business_accounts where id = v_np_biz;
   end;
 
+  -- ---- new-tier push: one decision per tier, live events only, launch rule, caps ----
+  -- now() does not move inside this transaction, so "time passes" is done by
+  -- moving the stored times back.
+  execute 'reset role';
+  declare
+    v_a uuid; v_b uuid; v_c uuid; v_d uuid; v_x uuid;
+    v_t1 uuid; v_t2 uuid; v_t3 uuid; v_t uuid;
+    v_batch uuid; v_n int; v_out text; v_take jsonb;
+    v_soon date := current_date + 30;
+    v_tier public.ticket_tiers;
+    v_carol uuid := '33333333-3333-3333-3333-333333333333';
+  begin
+    -- service-role only: table and functions
+    if exists (
+      select 1 from unnest(array['anon', 'authenticated']) r(role),
+                    unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p(priv)
+       where has_table_privilege(r.role, 'public.tier_open_pushes', p.priv)
+    ) then raise exception 'FAIL: a client role has a privilege on tier_open_pushes'; end if;
+    if not has_table_privilege('service_role', 'public.tier_open_pushes', 'INSERT') then
+      raise exception 'FAIL: service_role cannot write tier_open_pushes';
+    end if;
+    if exists (
+      select 1 from unnest(array['anon', 'authenticated']) r(role),
+                    unnest(array['public.sweep_tier_open_pushes(interval, integer, interval)',
+                                 'public.take_tier_open_push(uuid, interval)',
+                                 'public.tier_is_on_sale(public.ticket_tiers)',
+                                 'public.tier_is_public_sale(public.ticket_tiers)']) f(fn)
+       where has_function_privilege(r.role, f.fn, 'EXECUTE')
+    ) then raise exception 'FAIL: a client role can run a new-tier push function'; end if;
+    if not has_function_privilege('service_role', 'public.sweep_tier_open_pushes(interval, integer, interval)', 'EXECUTE')
+       or not has_function_privilege('service_role', 'public.take_tier_open_push(uuid, interval)', 'EXECUTE') then
+      raise exception 'FAIL: service_role cannot run the new-tier push functions';
+    end if;
+    if not exists (select 1 from cron.job where jobname = 'sweep-tier-open-pushes' and schedule = '* * * * *') then
+      raise exception 'FAIL: the sweep is not scheduled each minute';
+    end if;
+    perform pg_temp.ok('new-tier push: table and functions are service-role only; the sweep runs each minute');
+
+    -- the migration's backfill: tiers that are there already never push.
+    -- (The tiers the checks above made stand in for "tiers from before".)
+    delete from public.event_live_pushes;
+    delete from public.tier_open_pushes;
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NT old', v_soon, '21:00', 'published', true) returning id into v_x;
+    insert into public.event_live_pushes (event_id, host_id, outcome, created_at)
+      values (v_x, dave, 'send', now() - interval '3 days');
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (v_x, 'Old GA', 2000, 50);
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, release_at)
+      values (v_x, 'Old scheduled', 2000, 50, now() + interval '1 hour') returning id into v_t;
+    insert into public.tier_open_pushes (tier_id, event_id, outcome)
+    select t.id, t.event_id, 'backfill' from public.ticket_tiers t
+    on conflict (tier_id) do nothing;
+    update public.ticket_tiers set release_at = now() - interval '1 second' where id = v_t;
+    v_n := public.sweep_tier_open_pushes();
+    if v_n <> 0 or exists (select 1 from public.tier_open_pushes where outcome <> 'backfill') then
+      raise exception 'FAIL: a tier from before the feature got a push (% asked)', v_n;
+    end if;
+    perform pg_temp.ok('new-tier push: tiers from before the feature never push, also a release planned before');
+
+    -- the on-sale rule (same as reserve_tier_seats)
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (v_x, 'Rule', 1500, 2) returning id into v_t;
+    select * into v_tier from public.ticket_tiers where id = v_t;
+    if not public.tier_is_on_sale(v_tier) then raise exception 'FAIL: an open tier with seats is not on sale'; end if;
+    update public.ticket_tiers set sales_status = 'closed' where id = v_t returning * into v_tier;
+    if public.tier_is_on_sale(v_tier) then raise exception 'FAIL: a closed tier is on sale'; end if;
+    update public.ticket_tiers set sales_status = 'open', release_at = now() + interval '1 minute' where id = v_t returning * into v_tier;
+    if public.tier_is_on_sale(v_tier) then raise exception 'FAIL: a tier before its release is on sale'; end if;
+    update public.ticket_tiers set release_at = null, sold = 1, reserved = 1 where id = v_t returning * into v_tier;
+    if public.tier_is_on_sale(v_tier) then raise exception 'FAIL: a tier with no free seat is on sale'; end if;
+    if public.reserve_tier_seats(v_t, 1) then raise exception 'FAIL: reserve_tier_seats and tier_is_on_sale disagree'; end if;
+    update public.ticket_tiers set reserved = 0 where id = v_t returning * into v_tier;
+    if not public.tier_is_on_sale(v_tier) or not public.tier_is_public_sale(v_tier) then
+      raise exception 'FAIL: a freed seat did not put the tier on sale';
+    end if;
+    update public.ticket_tiers set door_only = true where id = v_t returning * into v_tier;
+    if public.tier_is_public_sale(v_tier) then raise exception 'FAIL: a door tier is on public sale'; end if;
+    update public.ticket_tiers set door_only = false, price_minor = 0 where id = v_t returning * into v_tier;
+    if public.tier_is_public_sale(v_tier) then raise exception 'FAIL: a free tier is on public sale'; end if;
+    delete from public.ticket_tiers where id = v_t;
+    perform pg_temp.ok('new-tier push: on sale = open, released, a free seat; public sale = also paid and not a door tier');
+
+    -- A: a live event that launched an hour ago. A new tier: one push, one time.
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NT a', v_soon, '21:00', 'published', true) returning id into v_a;
+    insert into public.event_live_pushes (event_id, host_id, outcome, created_at)
+      values (v_a, dave, 'send', now() - interval '1 hour');
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+      values (v_a, 'Second release', 2500, 100) returning id into v_t1;
+    v_n := public.sweep_tier_open_pushes();
+    select outcome, batch_id into v_out, v_batch from public.tier_open_pushes where tier_id = v_t1;
+    if v_n <> 1 or v_out is distinct from 'send' or v_batch is null then
+      raise exception 'FAIL: a new tier on a live event was not claimed (asked %, outcome %)', v_n, v_out;
+    end if;
+    -- a second sweep, an edit, and the tier switched off and on: nothing more
+    v_n := public.sweep_tier_open_pushes();
+    update public.ticket_tiers set name = 'Second release (edited)', quantity = 120 where id = v_t1;
+    v_n := v_n + public.sweep_tier_open_pushes();
+    update public.ticket_tiers set sales_status = 'closed' where id = v_t1;
+    v_n := v_n + public.sweep_tier_open_pushes();
+    update public.ticket_tiers set sales_status = 'open' where id = v_t1;
+    v_n := v_n + public.sweep_tier_open_pushes();
+    if v_n <> 0 or (select count(*) from public.tier_open_pushes where event_id = v_a) <> 1 then
+      raise exception 'FAIL: a second sweep, an edit or an off/on flip claimed again (% asked)', v_n;
+    end if;
+    perform pg_temp.ok('new-tier push: a new tier on a live event is claimed one time; sweeps, edits and off/on flips get nothing');
+
+    -- the batch goes to the sender one time
+    v_take := public.take_tier_open_push(v_batch);
+    if v_take->>'outcome' <> 'send' or (v_take->>'event_id')::uuid <> v_a
+       or v_take->'tier_ids' <> jsonb_build_array(v_t1) then
+      raise exception 'FAIL: take gave %', v_take;
+    end if;
+    v_take := public.take_tier_open_push(v_batch);
+    if v_take->>'outcome' <> 'already' then raise exception 'FAIL: a batch was taken two times (%)', v_take; end if;
+    if public.take_tier_open_push(gen_random_uuid())->>'outcome' <> 'not_found' then
+      raise exception 'FAIL: an unknown batch';
+    end if;
+    perform pg_temp.ok('new-tier push: a batch is given to the sender one time');
+
+    -- the cap in time: a second tier 0 hours later is capped, for good
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+      values (v_a, 'Third release', 3000, 100) returning id into v_t2;
+    v_n := public.sweep_tier_open_pushes();
+    select outcome into v_out from public.tier_open_pushes where tier_id = v_t2;
+    if v_n <> 0 or v_out is distinct from 'capped' then
+      raise exception 'FAIL: a second tier push inside 6 hours was not capped (asked %, outcome %)', v_n, v_out;
+    end if;
+    update public.tier_open_pushes set created_at = created_at - interval '7 hours' where event_id = v_a;
+    update public.ticket_tiers set sales_status = 'closed' where id = v_t2;
+    update public.ticket_tiers set sales_status = 'open' where id = v_t2;
+    if public.sweep_tier_open_pushes() <> 0 then raise exception 'FAIL: a capped tier pushed later'; end if;
+    -- 7 hours later the event can push again: the second and the third of its life
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (v_a, 'Fourth release', 3500, 100);
+    if public.sweep_tier_open_pushes() <> 1 then raise exception 'FAIL: the 6 hour cap did not end'; end if;
+    update public.tier_open_pushes set created_at = created_at - interval '7 hours' where event_id = v_a;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (v_a, 'Fifth release', 4000, 100);
+    if public.sweep_tier_open_pushes() <> 1 then raise exception 'FAIL: the third push of an event was refused'; end if;
+    -- the cap in total: 3 sent, so a fourth never goes, however long after
+    update public.tier_open_pushes set created_at = created_at - interval '30 days' where event_id = v_a;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+      values (v_a, 'Sixth release', 4500, 100) returning id into v_t3;
+    v_n := public.sweep_tier_open_pushes();
+    select outcome into v_out from public.tier_open_pushes where tier_id = v_t3;
+    if v_n <> 0 or v_out is distinct from 'capped' then
+      raise exception 'FAIL: a fourth tier push of one event was not capped (asked %, outcome %)', v_n, v_out;
+    end if;
+    if (select count(distinct batch_id) from public.tier_open_pushes where event_id = v_a and outcome = 'send') <> 3 then
+      raise exception 'FAIL: event A does not have 3 pushes';
+    end if;
+    perform pg_temp.ok('new-tier push: at most 1 per event in 6 hours and 3 per event in total; a capped tier never pushes');
+
+    -- B: launch tiers. The event went live now; its tiers are covered by the
+    -- new-event push.
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NT b', v_soon, '21:00', 'published', true) returning id into v_b;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+      values (v_b, 'Early bird', 1000, 100) returning id into v_t1;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, release_at)
+      values (v_b, 'General', 2000, 100, now() + interval '2 days') returning id into v_t2;
+    -- live, but no launch decision yet (notifyEventLive has not answered): wait
+    v_n := public.sweep_tier_open_pushes();
+    if v_n <> 0 or exists (select 1 from public.tier_open_pushes where event_id = v_b) then
+      raise exception 'FAIL: a tier got a decision before its event had its launch decision';
+    end if;
+    insert into public.event_live_pushes (event_id, host_id, outcome) values (v_b, dave, 'send');
+    v_n := public.sweep_tier_open_pushes();
+    select outcome into v_out from public.tier_open_pushes where tier_id = v_t1;
+    if v_n <> 0 or v_out is distinct from 'launch' then
+      raise exception 'FAIL: a launch tier was not marked launch (asked %, outcome %)', v_n, v_out;
+    end if;
+    -- a tier added 9 minutes after launch is still a launch tier
+    update public.event_live_pushes set created_at = now() - interval '9 minutes' where event_id = v_b;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+      values (v_b, 'Added in setup', 1500, 100) returning id into v_t3;
+    v_n := public.sweep_tier_open_pushes();
+    select outcome into v_out from public.tier_open_pushes where tier_id = v_t3;
+    if v_n <> 0 or v_out is distinct from 'launch' then
+      raise exception 'FAIL: a tier added 9 minutes after launch pushed (asked %, outcome %)', v_n, v_out;
+    end if;
+    -- the scheduled tier has no decision until its time
+    if exists (select 1 from public.tier_open_pushes where tier_id = v_t2) then
+      raise exception 'FAIL: a scheduled tier got a decision before its release';
+    end if;
+    -- two days later a launch tier is still done ...
+    update public.event_live_pushes set created_at = now() - interval '2 days' where event_id = v_b;
+    update public.ticket_tiers set sales_status = 'closed' where id = v_t1;
+    update public.ticket_tiers set sales_status = 'open' where id = v_t1;
+    if public.sweep_tier_open_pushes() <> 0 then raise exception 'FAIL: a launch tier pushed later'; end if;
+    -- ... and release_at passes: one push, one time
+    update public.ticket_tiers set release_at = now() - interval '1 second' where id = v_t2;
+    v_n := public.sweep_tier_open_pushes();
+    select outcome into v_out from public.tier_open_pushes where tier_id = v_t2;
+    if v_n <> 1 or v_out is distinct from 'send' then
+      raise exception 'FAIL: release_at passing did not claim the tier (asked %, outcome %)', v_n, v_out;
+    end if;
+    if public.sweep_tier_open_pushes() <> 0 then raise exception 'FAIL: release_at passing claimed two times'; end if;
+    perform pg_temp.ok('new-tier push: launch tiers (and tiers added in the 10 minutes after) never push; release_at passing pushes one time');
+
+    -- C: two tiers that open together are one push
+    insert into public.events (host_id, title, date, start_time, status, is_public, discoverable)
+      values (dave, 'NT c', v_soon, '21:00', 'published', false, true) returning id into v_c;
+    insert into public.event_live_pushes (event_id, host_id, outcome, created_at)
+      values (v_c, dave, 'capped', now() - interval '1 hour');
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+      values (v_c, 'Standard', 2500, 100), (v_c, 'VIP', 6000, 20);
+    v_n := public.sweep_tier_open_pushes();
+    if v_n <> 1
+       or (select count(*) from public.tier_open_pushes where event_id = v_c and outcome = 'send') <> 2
+       or (select count(distinct batch_id) from public.tier_open_pushes where event_id = v_c) <> 1 then
+      raise exception 'FAIL: two tiers together were not one batch (% asked)', v_n;
+    end if;
+    select batch_id into v_batch from public.tier_open_pushes where event_id = v_c limit 1;
+    v_take := public.take_tier_open_push(v_batch);
+    if v_take->>'outcome' <> 'send' or jsonb_array_length(v_take->'tier_ids') <> 2 then
+      raise exception 'FAIL: the batch of two tiers gave %', v_take;
+    end if;
+    perform pg_temp.ok('new-tier push: tiers of one event that open together are one push (also when the new-event push was capped)');
+
+    -- D: free, door, closed and sold-out tiers get no decision
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NT d', v_soon, '21:00', 'published', true) returning id into v_d;
+    insert into public.event_live_pushes (event_id, host_id, outcome, created_at)
+      values (v_d, dave, 'send', now() - interval '1 hour');
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (v_d, 'Free', 0, 100);
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, door_only)
+      values (v_d, 'Door', 2000, 100, true) returning id into v_t1;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, sales_status) values (v_d, 'Closed', 2000, 100, 'closed');
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, sold, sales_status) values (v_d, 'Gone', 2000, 5, 5, 'sold_out');
+    v_n := public.sweep_tier_open_pushes();
+    if v_n <> 0 or exists (select 1 from public.tier_open_pushes where event_id = v_d) then
+      raise exception 'FAIL: a free, door, closed or sold-out tier got a decision (% asked)', v_n;
+    end if;
+    -- the host makes the door tier a normal tier: now it opens to the public
+    update public.ticket_tiers set door_only = false where id = v_t1;
+    v_n := public.sweep_tier_open_pushes();
+    if v_n <> 1 or (select count(*) from public.tier_open_pushes where event_id = v_d) <> 1 then
+      raise exception 'FAIL: a door tier made public was not claimed (% asked)', v_n;
+    end if;
+    select batch_id into v_batch from public.tier_open_pushes where tier_id = v_t1;
+    perform pg_temp.ok('new-tier push: free, door, closed and sold-out tiers do not push; a door tier made public does');
+
+    -- events the public cannot see: nothing, and no row (so nothing is used up)
+    for v_out in select unnest(array['private', 'draft', 'cancelled', 'completed', 'past', 'banned']) loop
+      insert into public.events (host_id, title, date, start_time, status, is_public, discoverable)
+        values (case when v_out = 'banned' then v_carol else dave end, 'NT ' || v_out,
+                case when v_out = 'past' then current_date - 2 else v_soon end, '21:00',
+                case when v_out in ('draft', 'cancelled', 'completed') then v_out else 'published' end,
+                v_out <> 'private', false)
+        returning id into v_x;
+      -- a launch row an hour old, so only the live rule can stop the push
+      insert into public.event_live_pushes (event_id, host_id, outcome, created_at)
+        select v_x, host_id, 'send', now() - interval '1 hour' from public.events where id = v_x;
+      insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (v_x, 'GA', 2500, 100);
+    end loop;
+    update public.profiles set banned_at = now() where id = v_carol;
+    v_n := public.sweep_tier_open_pushes();
+    update public.profiles set banned_at = null where id = v_carol;
+    if v_n <> 0 or exists (
+      select 1 from public.tier_open_pushes p join public.events e on e.id = p.event_id
+       where e.title in ('NT private', 'NT draft', 'NT cancelled', 'NT completed', 'NT past', 'NT banned')
+    ) then raise exception 'FAIL: a tier of an event that is not live got a decision (% asked)', v_n; end if;
+    delete from public.events where title = 'NT banned';
+    perform pg_temp.ok('new-tier push: private, draft, cancelled, completed, past and banned-host events never push a tier');
+
+    -- a batch that is too old, or of an event that stopped being live, is used up and not sent
+    update public.tier_open_pushes set created_at = now() - interval '31 minutes' where batch_id = v_batch;
+    v_take := public.take_tier_open_push(v_batch);
+    if v_take->>'outcome' <> 'expired' then raise exception 'FAIL: an old batch gave %', v_take; end if;
+    if public.take_tier_open_push(v_batch)->>'outcome' <> 'already' then raise exception 'FAIL: an expired batch can be taken again'; end if;
+    select batch_id into v_batch from public.tier_open_pushes where tier_id = v_t2;  -- event B, not taken
+    update public.events set status = 'cancelled' where id = v_b;
+    v_take := public.take_tier_open_push(v_batch);
+    if v_take->>'outcome' <> 'not_live' then raise exception 'FAIL: a batch of a cancelled event gave %', v_take; end if;
+    perform pg_temp.ok('new-tier push: an old batch, or one of an event that is no longer live, is not sent');
+
+    -- deleting a tier or an event removes the rows
+    delete from public.ticket_tiers where id = v_t3;
+    if exists (select 1 from public.tier_open_pushes where tier_id = v_t3) then
+      raise exception 'FAIL: a decision outlived its tier';
+    end if;
+    delete from public.events where title like 'NT %';
+    if exists (select 1 from public.tier_open_pushes p where not exists (select 1 from public.events e where e.id = p.event_id)) then
+      raise exception 'FAIL: a decision outlived its event';
+    end if;
+  end;
+
   execute 'reset role';
 end $test$;

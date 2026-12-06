@@ -15,11 +15,11 @@ type EventRow = any;
 const TITLE_MAX = 80;
 const PLACE_MAX = 80;
 
-function clip(text: string, max: number): string {
+export function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
-const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
+export const clean = (v: unknown) => String(v ?? '').replace(/\s+/g, ' ').trim();
 
 // "Sat 13 Dec" from "2026-12-13"; '' when the date cannot be read.
 export function shortEventDate(date: unknown): string {
