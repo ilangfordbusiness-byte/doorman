@@ -292,6 +292,15 @@ in Mailpit at http://127.0.0.1:54324.
 - **Money is integer minor units** everywhere except display.
 - **Phones are normalized** through `src/lib/phone.js` at the data-layer choke
   points. Matching elsewhere is exact string equality, so never bypass it.
+- **A phone number never grants door-staff access.** `profiles.phone` is not
+  verified (anyone can type any number). A door-staff row belongs to an
+  account by user id or by email, never because two phone numbers are equal;
+  `event_staff.phone` is a contact number. Door staff need an email (or the
+  staff code). Do not add a phone match to any RLS policy, RPC, trigger or
+  edge function. Known and accepted for now: an unclaimed *guest* entry added
+  by phone is still linked to the account that sets that number
+  (`link_rows_by_phone`), and the guest hub lists invites by phone. The
+  proper fix is verified phone numbers, which is deferred.
 - **Event and promoter links come from `src/lib/shortLinks.js`.** A promoter
   link is `/event/<id>?ref=<tracking_code>` (always valid) or, when the host set
   `events.slug` and `promoters.link_name`, `/e/<slug>/<link_name>`. The short

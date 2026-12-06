@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import moment from "moment";
 import {
@@ -12,6 +13,8 @@ import LineupSection from "./LineupSection";
 import EventChat from "./EventChat";
 import UserEmailField from "./UserEmailField";
 import { coverStyleFor } from "@/lib/eventCover";
+import { formatPhoneDisplay } from "@/lib/phone";
+import { staffNeedsEmail, STAFF_PHONE_ONLY_NOTE } from "@/lib/accountLink";
 
 // What a host (or co-host / business manager) sees when they open their own
 // event: a control panel instead of the public page. Header with status, a
@@ -22,9 +25,21 @@ export default function HostEventView({
   event, id, user, stats, staff, isHost, isCoHost, stripeActive,
   publishing, onPublish, onShare, copied,
   newStaffEmail, setNewStaffEmail, addingStaff, onAddStaff, onRemoveStaff,
+  newStaffPhone = "", onClearStaffPhone = () => {}, onSetStaffEmail = async (_id, _email) => false,
   onGuestView, onUpdated,
 }) {
   const navigate = useNavigate();
+  // The staff row whose email is being added, and the text typed for it.
+  const [emailForId, setEmailForId] = useState(null);
+  const [emailText, setEmailText] = useState("");
+  const [savingEmail, setSavingEmail] = useState(false);
+  const saveStaffEmail = async (staffId) => {
+    if (savingEmail) return;
+    setSavingEmail(true);
+    const ok = await onSetStaffEmail(staffId, emailText);
+    setSavingEmail(false);
+    if (ok) { setEmailForId(null); setEmailText(""); }
+  };
   const coverStyle = coverStyleFor(event.cover_image);
   const coverImg = event.cover_image && !event.cover_image.startsWith("__cover__") ? event.cover_image : null;
   const going = stats.approved;
@@ -180,16 +195,47 @@ export default function HostEventView({
               </div>
               {staff.length > 0 && (
                 <div className="mt-3 space-y-2">
-                  {staff.map((s) => (
-                    <div key={s.id} className="flex items-center gap-2 rounded-xl bg-background/50 px-3 py-2">
-                      <div className="flex-1 min-w-0">
-                        <p className="text-[13px] font-medium truncate">{s.staff_email}</p>
-                        <p className="text-[10px] text-muted-foreground uppercase tracking-wider">{s.role}</p>
+                  {staff.map((s) => {
+                    const label = s.staff_email || formatPhoneDisplay(s.staff_phone) || s.staff_name || "Doorman";
+                    const needsEmail = staffNeedsEmail(s);
+                    return (
+                      <div key={s.id} data-testid="staff-row" className="rounded-xl bg-background/50 px-3 py-2">
+                        <div className="flex items-center gap-2">
+                          <div className="flex-1 min-w-0">
+                            <p className="text-[13px] font-medium truncate">{label}</p>
+                            <p className="text-[10px] text-muted-foreground uppercase tracking-wider">{s.role}</p>
+                          </div>
+                          <button type="button" onClick={() => onRemoveStaff(s.id)} aria-label={`Remove ${label}`}
+                            className="text-muted-foreground hover:text-destructive p-1"><X className="w-4 h-4" /></button>
+                        </div>
+                        {needsEmail && emailForId !== s.id && (
+                          <button type="button" data-testid="staff-add-email"
+                            onClick={() => { setEmailForId(s.id); setEmailText(""); }}
+                            className="mt-1 text-[12px] text-amber-300 hover:text-amber-200 text-left">
+                            No account linked · Add email
+                          </button>
+                        )}
+                        {needsEmail && emailForId === s.id && (
+                          <div className="mt-2 space-y-1.5">
+                            <div className="flex gap-2">
+                              <input
+                                type="email" autoFocus value={emailText}
+                                onChange={(e) => setEmailText(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === "Enter") saveStaffEmail(s.id); }}
+                                placeholder="Doorman's account email" autoComplete="off"
+                                className="flex-1 min-w-0 h-10 px-3 text-sm bg-background/50 border border-border rounded-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                              />
+                              <button type="button" onClick={() => saveStaffEmail(s.id)} disabled={savingEmail}
+                                className="h-10 px-4 rounded-xl bg-primary text-primary-foreground text-sm font-medium hover:bg-primary/90 disabled:opacity-50 flex-shrink-0">
+                                {savingEmail ? "Saving…" : "Save"}
+                              </button>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground">{STAFF_PHONE_ONLY_NOTE}</p>
+                          </div>
+                        )}
                       </div>
-                      <button type="button" onClick={() => onRemoveStaff(s.id)} aria-label={`Remove ${s.staff_email}`}
-                        className="text-muted-foreground hover:text-destructive p-1"><X className="w-4 h-4" /></button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
               <div className="mt-3 flex gap-2">
@@ -199,13 +245,22 @@ export default function HostEventView({
                   onPick={(em) => onAddStaff(em)}
                   onEnter={() => onAddStaff()}
                   exclude={staff.map((s) => s.staff_email)}
-                  placeholder="Add a doorman by name, email or phone"
+                  placeholder={newStaffPhone ? "Now add their email" : "Add a doorman by name or email"}
                   className="w-full h-11 px-3 text-sm bg-background/50 border border-border rounded-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                 />
                 <Button size="icon" className="h-11 w-11 rounded-xl flex-shrink-0" onClick={() => onAddStaff()} disabled={addingStaff} aria-label="Add doorman">
                   <Plus className="w-4 h-4" />
                 </Button>
               </div>
+              {newStaffPhone && (
+                <div data-testid="staff-phone-note" role="status" className="mt-2 rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2">
+                  <p className="text-[12px] text-amber-200">{STAFF_PHONE_ONLY_NOTE}</p>
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    {formatPhoneDisplay(newStaffPhone) || newStaffPhone} will be saved as their contact number.{" "}
+                    <button type="button" onClick={onClearStaffPhone} className="underline hover:text-foreground">Remove</button>
+                  </p>
+                </div>
+              )}
             </div>
             <div className="p-4"><DoorLinksSection event={event} /></div>
           </div>

@@ -40,13 +40,14 @@ export default function StaffHub() {
       const me = await api.auth.me();
       setMyPhone(me.phone || "");
 
-      // Fetch by email and by phone, merge
+      // Staff rows are mine by email or by linked account, never by phone
+      // (a profile phone is not verified). Fetch both and merge.
       const byEmail = await api.entities.EventStaff.filter({ staff_email: me.email });
-      const byPhone = me.phone
-        ? await api.entities.EventStaff.filter({ staff_phone: me.phone })
+      const byAccount = me.id
+        ? await api.entities.EventStaff.filter({ user_id: me.id })
         : [];
       const seen = new Set();
-      const staffEntries = [...byEmail, ...byPhone].filter((s) => {
+      const staffEntries = [...byEmail, ...byAccount].filter((s) => {
         if (seen.has(s.id)) return false;
         seen.add(s.id);
         return true;
