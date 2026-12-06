@@ -110,7 +110,12 @@ with it.
   never recompute it.
 - **People who may not have accounts yet** are referenced by `citext` email
   columns next to nullable `*_user_id` uuids; the `on_auth_user_created` trigger
-  back-links them at signup.
+  back-links them at signup. A phone match never links a door-staff row to an
+  account and never gives staff access: a profile phone is not verified
+  (`20261210120000_staff_no_phone_linking.sql`). Known and accepted for now:
+  unclaimed guest entries added by phone are still linked by phone
+  (`link_rows_by_phone`) until phone numbers are verified. Do not add new
+  phone matches.
 - Legacy field names from the original app live **only** in `src/api/data.js`
   mappers — the database schema uses the new names, pages use the old ones. New features
   should use one name end-to-end and skip the mapping.

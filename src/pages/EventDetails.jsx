@@ -2,7 +2,8 @@ import { currencySymbol } from "@/lib/money";
 import { useState, useEffect } from "react";
 import ShimmerText from "../components/ShimmerText";
 import LoadingSpinner from "../components/LoadingSpinner";
-import { normalizePhone, formatPhoneDisplay } from "@/lib/phone";
+import { normalizePhone } from "@/lib/phone";
+import { isEmail } from "@/lib/accountLink";
 import { isOwnEntry } from "@/lib/ownEntry";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "@/api/data";
@@ -205,6 +206,9 @@ export default function EventDetails() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [newStaffEmail, setNewStaffEmail] = useState("");
   const [addingStaff, setAddingStaff] = useState(false);
+  // A phone typed in the door-staff field. It is kept as a contact number for
+  // the email that must come next: a phone alone never gives access.
+  const [newStaffPhone, setNewStaffPhone] = useState("");
   const [refStatus, setRefStatus] = useState(null);
   const [showHostModal, setShowHostModal] = useState(false);
   const [accepting, setAccepting] = useState(false);
@@ -303,23 +307,67 @@ export default function EventDetails() {
     }
   }, [id]);
 
+  // Door staff get access by account, and an account is matched by email.
+  // A phone number is not verified, so it is saved as a contact detail only.
   async function handleAddStaff(override) {
     const val = String(override ?? newStaffEmail).trim();
     if (!val) return;
+    if (/^[\+\d][\d\s\-().]{5,}$/.test(val)) {
+      // Keep the number, then ask for the email it belongs with.
+      setNewStaffPhone(normalizePhone(val));
+      setNewStaffEmail("");
+      return;
+    }
+    const email = val.toLowerCase();
+    if (!isEmail(email)) {
+      toast({ title: "Enter the doorman's email", description: "Pick a person from the list, or type their full email address.", variant: "destructive" });
+      return;
+    }
+    if (staff.some((s) => (s.staff_email || "").toLowerCase() === email)) {
+      toast({ title: "Already on the door staff", variant: "destructive" });
+      return;
+    }
     setAddingStaff(true);
-    const isPhone = /^[\+\d][\d\s\-().]{5,}$/.test(val);
-    const phone = isPhone ? normalizePhone(val) : "";
-    await api.entities.EventStaff.create({
-      event_id: id,
-      staff_email: isPhone ? "" : val.toLowerCase(),
-      staff_phone: phone,
-      staff_name: isPhone ? formatPhoneDisplay(phone) : val,
-      role: "doorman",
-    });
-    queryClient.invalidateQueries(["event", id]);
-    setNewStaffEmail("");
-    setAddingStaff(false);
-    toast({ title: "Staff added!" });
+    try {
+      await api.entities.EventStaff.create({
+        event_id: id,
+        staff_email: email,
+        staff_phone: newStaffPhone,
+        staff_name: email,
+        role: "doorman",
+      });
+      queryClient.invalidateQueries({ queryKey: ["event", id] });
+      setNewStaffEmail("");
+      setNewStaffPhone("");
+      toast({ title: "Staff added!" });
+    } catch (e) {
+      toast({ title: e?.message || "Couldn't add the doorman", variant: "destructive" });
+    } finally {
+      setAddingStaff(false);
+    }
+  }
+
+  // Gives an existing staff row (one saved with only a phone) the email that
+  // links it to an account. Returns true when saved.
+  async function handleSetStaffEmail(staffId, value) {
+    const email = String(value || "").trim().toLowerCase();
+    if (!isEmail(email)) {
+      toast({ title: "Enter a full email address", variant: "destructive" });
+      return false;
+    }
+    if (staff.some((s) => s.id !== staffId && (s.staff_email || "").toLowerCase() === email)) {
+      toast({ title: "Already on the door staff", variant: "destructive" });
+      return false;
+    }
+    try {
+      await api.entities.EventStaff.update(staffId, { staff_email: email });
+      queryClient.invalidateQueries({ queryKey: ["event", id] });
+      toast({ title: "Email added", description: "They get door access when they sign in with this email." });
+      return true;
+    } catch (e) {
+      toast({ title: e?.message || "Couldn't save the email", variant: "destructive" });
+      return false;
+    }
   }
 
   async function handleRemoveStaff(staffId) {
@@ -385,6 +433,8 @@ export default function EventDetails() {
         publishing={publishing} onPublish={handlePublish} onShare={handleShare} copied={copied}
         newStaffEmail={newStaffEmail} setNewStaffEmail={setNewStaffEmail} addingStaff={addingStaff}
         onAddStaff={handleAddStaff} onRemoveStaff={handleRemoveStaff}
+        newStaffPhone={newStaffPhone} onClearStaffPhone={() => setNewStaffPhone("")}
+        onSetStaffEmail={handleSetStaffEmail}
         onGuestView={() => { setGuestView(true); window.scrollTo(0, 0); }}
         onUpdated={() => queryClient.invalidateQueries(["event", id])}
       />
