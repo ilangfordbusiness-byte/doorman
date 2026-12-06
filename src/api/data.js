@@ -1960,4 +1960,54 @@ const wallet = {
   },
 };
 
-export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks };
+// ---------------------------------------------------------------------------
+// Door scanner links: a link that opens the door scanner for one event with no
+// account (edge functions doorLinks and validateQR). list/create/revoke are
+// for the event's managers. info and scan work signed out: the token is the
+// permission, and scan sends it in the x-door-link header.
+// ---------------------------------------------------------------------------
+const doorLinks = {
+  async list(eventId) {
+    const { data } = await invokeEdge("doorLinks", { action: "list", event_id: eventId });
+    return data.links || [];
+  },
+  async create(eventId, label) {
+    const { data } = await invokeEdge("doorLinks", { action: "create", event_id: eventId, label });
+    return data.link;
+  },
+  async revoke(id) {
+    const { data } = await invokeEdge("doorLinks", { action: "revoke", id });
+    return data.link;
+  },
+  // { state: 'ok', event_title, label, … } or { state, error } for a link that
+  // is off; { rate_limited: true, error } when the server says to slow down.
+  async info(token) {
+    const { data } = await invokeAsDoorLink("doorLinks", { body: { action: "info", token } });
+    return data;
+  },
+  // validateQR as the link: the token goes in the x-door-link header. A link
+  // that is off answers 401/403 with { link_state, error }, and too many
+  // requests answer 429 with { rate_limited, error }: both come back as data,
+  // so the scanner can show the right screen.
+  scan(token, body) {
+    return invokeAsDoorLink("validateQR", { body: body ?? {}, headers: { "x-door-link": token } });
+  },
+};
+
+// Call an edge function as a link holder. Resolves to { data } like
+// functions.invoke, also when the server refuses with a JSON body that has an
+// `error` text. Throws only when there is no such answer (no network).
+async function invokeAsDoorLink(name, options) {
+  const { data, error } = await supabase.functions.invoke(name, options);
+  if (!error) return { data };
+  let refused = null;
+  try {
+    refused = await error.context?.json?.();
+  } catch { /* no body */ }
+  if (refused && typeof refused === "object" && refused.error) {
+    return { data: { valid: false, ...refused } };
+  }
+  throw new Error(error.message);
+}
+
+export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks, doorLinks };

@@ -2078,6 +2078,224 @@ begin
       raise exception 'FAIL: a deleted event still resolves by slug';
     end if;
   end;
+  -- event_door_links: service role only. The host of the event, a guest and
+  -- anon can neither read nor write it; the link stamp on a guestlist entry is
+  -- not readable or writable by clients and is cleared when a check-in is undone.
+  declare
+    v_dl_ev uuid; v_dl_link uuid; v_dl_entry uuid; v_dl_stamp uuid; v_dl_n int;
+    v_dl_token text := 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    v_p record;
+  begin
+    execute 'reset role';
+    insert into public.events (host_id, title, date, start_time, status)
+      values (dave, 'Door Links', '2026-12-05', '20:00', 'published') returning id into v_dl_ev;
+    insert into public.event_door_links (event_id, label, token, created_by)
+      values (v_dl_ev, 'Front door', v_dl_token, dave) returning id into v_dl_link;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, source)
+      values (v_dl_ev, bob, 'bob@test.dev', 'Bob', 'approved', 'manual') returning id into v_dl_entry;
+
+    -- dave is the host, bob a guest: neither reads, inserts, updates or deletes
+    for v_p in select * from (values (dave, 'dave@test.dev'), (bob, 'bob@test.dev')) as t(uid, mail) loop
+      perform pg_temp.impersonate(v_p.uid, v_p.mail);
+      begin
+        select count(*) into v_dl_n from public.event_door_links;
+        raise exception 'FAIL: % read event_door_links (% rows)', v_p.mail, v_dl_n;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        insert into public.event_door_links (event_id, label, token)
+          values (v_dl_ev, 'Mine', 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
+        raise exception 'FAIL: % inserted into event_door_links', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        update public.event_door_links set revoked_at = null, label = 'x';
+        raise exception 'FAIL: % updated event_door_links', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        delete from public.event_door_links;
+        raise exception 'FAIL: % deleted from event_door_links', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      -- the link stamp on the guestlist is not in the client column grants
+      begin
+        select count(checked_in_via_link) into v_dl_n from public.guestlist_entries where id = v_dl_entry;
+        raise exception 'FAIL: % read checked_in_via_link', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        update public.guestlist_entries set checked_in_via_link = v_dl_link where id = v_dl_entry;
+        raise exception 'FAIL: % wrote checked_in_via_link', v_p.mail;
+      exception when insufficient_privilege then null;
+      end;
+    end loop;
+
+    perform pg_temp.go_anon();
+    begin
+      select count(*) into v_dl_n from public.event_door_links;
+      raise exception 'FAIL: anon read event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      insert into public.event_door_links (event_id, label, token)
+        values (v_dl_ev, 'Anon', 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC');
+      raise exception 'FAIL: anon inserted into event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      update public.event_door_links set revoked_at = null;
+      raise exception 'FAIL: anon updated event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+    begin
+      delete from public.event_door_links;
+      raise exception 'FAIL: anon deleted from event_door_links';
+    exception when insufficient_privilege then null;
+    end;
+
+    -- the view the app reads the guestlist through does not carry the stamp
+    execute 'reset role';
+    select count(*) into v_dl_n from information_schema.columns
+      where table_schema = 'public' and table_name = 'guestlist_entries_view'
+        and column_name = 'checked_in_via_link';
+    if v_dl_n <> 0 then raise exception 'FAIL: guestlist_entries_view exposes checked_in_via_link'; end if;
+
+    -- a short or odd token is refused by the table itself
+    begin
+      insert into public.event_door_links (event_id, label, token) values (v_dl_ev, 'Short', '1234');
+      raise exception 'FAIL: a 4-character token was stored';
+    exception when check_violation then null;
+    end;
+
+    -- link check-in (as the service role does it), then the host undoes it from
+    -- the guestlist: the stamp is cleared with the status
+    update public.guestlist_entries
+      set status = 'checked_in', checked_in_at = now(), checked_in_by = null, checked_in_via_link = v_dl_link
+      where id = v_dl_entry;
+    select checked_in_via_link into v_dl_stamp from public.guestlist_entries where id = v_dl_entry;
+    if v_dl_stamp is distinct from v_dl_link then raise exception 'FAIL: link stamp not stored on check-in'; end if;
+    -- an update that keeps the check-in keeps the stamp
+    update public.guestlist_entries set notes = 'vip' where id = v_dl_entry;
+    select checked_in_via_link into v_dl_stamp from public.guestlist_entries where id = v_dl_entry;
+    if v_dl_stamp is distinct from v_dl_link then raise exception 'FAIL: link stamp lost on an unrelated update'; end if;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    update public.guestlist_entries set status = 'approved', checked_in_at = null where id = v_dl_entry;
+    execute 'reset role';
+    select checked_in_via_link into v_dl_stamp from public.guestlist_entries where id = v_dl_entry;
+    if v_dl_stamp is not null then raise exception 'FAIL: link stamp kept after the check-in was undone'; end if;
+
+    -- ---- rate limit for scanner links: door_link_rate_gate ----
+    declare
+      v_rl_link2 uuid;
+      v_rl_token2 text := 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD';
+      v_rl_unknown text := 'EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE';
+      v_rl_ans text;
+      v_rl_bucket bigint;
+      i int;
+    begin
+      execute 'reset role';
+      insert into public.event_door_links (event_id, label, token, created_by)
+        values (v_dl_ev, 'Side door', v_rl_token2, dave) returning id into v_rl_link2;
+      delete from public.door_rate_counters;
+
+      -- clients cannot count, read or clear. Whether the call is refused or
+      -- runs into RLS, the result is the same: no counter row from a client.
+      for v_p in select * from (values (dave, 'dave@test.dev'), (bob, 'bob@test.dev')) as t(uid, mail) loop
+        perform pg_temp.impersonate(v_p.uid, v_p.mail);
+        begin
+          perform public.door_link_rate_gate(v_dl_token, '203.0.113.1', 100, 100);
+          raise exception 'FAIL: % called door_link_rate_gate', v_p.mail;
+        exception when insufficient_privilege then null;
+        end;
+        begin
+          select count(*) into v_dl_n from public.door_rate_counters;
+          if v_dl_n <> 0 then raise exception 'FAIL: % read door_rate_counters', v_p.mail; end if;
+        exception when insufficient_privilege then null;
+        end;
+        begin
+          insert into public.door_rate_counters (bucket, key, hits) values (1, 'x', 1);
+          raise exception 'FAIL: % inserted into door_rate_counters', v_p.mail;
+        exception when insufficient_privilege then null;
+        end;
+      end loop;
+      perform pg_temp.go_anon();
+      begin
+        perform public.door_link_rate_gate(v_dl_token, '203.0.113.1', 100, 100);
+        raise exception 'FAIL: anon called door_link_rate_gate';
+      exception when insufficient_privilege then null;
+      end;
+      begin
+        insert into public.door_rate_counters (bucket, key, hits) values (1, 'x', 1);
+        raise exception 'FAIL: anon inserted into door_rate_counters';
+      exception when insufficient_privilege then null;
+      end;
+      execute 'reset role';
+      select count(*) into v_dl_n from public.door_rate_counters;
+      if v_dl_n <> 0 then raise exception 'FAIL: a client left % rate counter rows', v_dl_n; end if;
+      perform pg_temp.ok('door rate limit: clients cannot call the gate or touch the counters');
+
+      -- the counts are for one minute: do not start in the last seconds of one
+      if extract(second from clock_timestamp()) > 50 then perform pg_sleep(11); end if;
+      v_rl_bucket := floor(extract(epoch from clock_timestamp()) / 60);
+
+      -- a known token: 'ok' up to the limit, then 'limited'
+      for i in 1..3 loop
+        v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+        if v_rl_ans <> 'ok' then raise exception 'FAIL: known token, request % of 3 gave %', i, v_rl_ans; end if;
+      end loop;
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: known token over its limit gave %', v_rl_ans; end if;
+      -- from another address the same link is still limited: the count is the link's
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.99', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: the link limit was reset by a new address (%)', v_rl_ans; end if;
+      -- another link has its own count
+      v_rl_ans := public.door_link_rate_gate(v_rl_token2, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: a second link was limited by the first (%)', v_rl_ans; end if;
+
+      -- an unknown token: 'unknown' up to the address limit, then 'limited'
+      for i in 1..2 loop
+        v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+        if v_rl_ans <> 'unknown' then raise exception 'FAIL: unknown token, request % of 2 gave %', i, v_rl_ans; end if;
+      end loop;
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: unknown token over the address limit gave %', v_rl_ans; end if;
+      -- no token at all (a malformed one) counts the same way
+      v_rl_ans := public.door_link_rate_gate(null, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'limited' then raise exception 'FAIL: a null token was not counted with the address (%)', v_rl_ans; end if;
+      -- another address has its own count
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.8', 3, 2);
+      if v_rl_ans <> 'unknown' then raise exception 'FAIL: a second address was limited by the first (%)', v_rl_ans; end if;
+      -- a limited address does not block a working link from that address
+      v_rl_ans := public.door_link_rate_gate(v_rl_token2, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: wrong tokens from an address blocked a good link (%)', v_rl_ans; end if;
+
+      -- one row for each key, in this minute; the address is not stored as written
+      select count(*) into v_dl_n from public.door_rate_counters where bucket = v_rl_bucket;
+      if v_dl_n <> 4 then raise exception 'FAIL: expected 4 counter rows in this minute, found %', v_dl_n; end if;
+      if (select hits from public.door_rate_counters where key = 'l:' || v_dl_link::text) <> 5 then
+        raise exception 'FAIL: the link counter should be at 5';
+      end if;
+      if exists (select 1 from public.door_rate_counters where key like '%203.0.113%') then
+        raise exception 'FAIL: an address is stored as written';
+      end if;
+
+      -- the next minute starts from zero (the rows move back one minute here)
+      update public.door_rate_counters set bucket = bucket - 1;
+      v_rl_ans := public.door_link_rate_gate(v_dl_token, '203.0.113.1', 3, 2);
+      if v_rl_ans <> 'ok' then raise exception 'FAIL: the link was still limited in the next minute (%)', v_rl_ans; end if;
+      v_rl_ans := public.door_link_rate_gate(v_rl_unknown, '203.0.113.7', 3, 2);
+      if v_rl_ans <> 'unknown' then raise exception 'FAIL: the address was still limited in the next minute (%)', v_rl_ans; end if;
+      delete from public.door_rate_counters;
+      perform pg_temp.ok('door rate limit: counts for each link and for each address with a wrong token, one minute at a time');
+    end;
+
+    -- deleting the event removes its links
+    delete from public.events where id = v_dl_ev;
+    select count(*) into v_dl_n from public.event_door_links where id = v_dl_link;
+    if v_dl_n <> 0 then raise exception 'FAIL: door link outlived its event'; end if;
+  end;
+  perform pg_temp.ok('event_door_links is service-role only; the link stamp is hidden and cleared on undo');
 
   execute 'reset role';
 end $test$;

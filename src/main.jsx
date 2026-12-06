@@ -1,3 +1,6 @@
+// First on purpose: takes a door scanner link's token out of the address bar
+// before any other module (analytics, auth, router) can read the URL.
+import '@/lib/doorLinkCapture'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from '@/App.jsx'
