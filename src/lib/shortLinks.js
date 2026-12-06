@@ -58,6 +58,27 @@ export function eventShareUrl(domain, event) {
   return slug && !eventSlugError(slug) ? `${d}/e/${slug}` : `${d}/event/${event?.id}`;
 }
 
+// True when the event has a short link name, so short links (/e/<slug> and
+// /e/<slug>/<promoter link name>) are in use. Without one every link is the
+// long form, whatever link names the promoters have.
+export function hasEventSlug(event) {
+  const slug = cleanName(event?.slug);
+  return !!slug && !eventSlugError(slug);
+}
+
+// The "Short link" field on the event edit page. A link that ends in this hash
+// opens the edit page with the field scrolled into view and focused.
+export const EVENT_SLUG_FIELD_ID = "event-slug";
+export const EVENT_SLUG_FIELD_HASH = "#short-link";
+
+export function eventSlugEditPath(eventId) {
+  return `/event/${eventId}/edit${EVENT_SLUG_FIELD_HASH}`;
+}
+
+export function wantsEventSlugField(hash) {
+  return String(hash || "") === EVENT_SLUG_FIELD_HASH;
+}
+
 // True when a link built by eventShareUrl / promoterShareUrl is the short form.
 export function isShortUrl(url) {
   try {

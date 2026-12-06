@@ -3,7 +3,7 @@ import { feeLabel } from "@/lib/fees";
 import { useEventFee } from "@/hooks/useEventFee";
 import TimeZoneSelect from "@/components/TimeZoneSelect";
 import { DEFAULT_TZ } from "@/lib/eventTime";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import CoverPicker from "../components/CoverPicker";
 import CoverPhotoUpload from "../components/CoverPhotoUpload";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
@@ -22,7 +22,7 @@ import TicketingPanel from "../components/TicketingPanel";
 import { useStripeStatus } from "@/hooks/useStripeStatus";
 import { useBusinessStripeStatus } from "@/hooks/useBusinessStripeStatus";
 import { getLinkDomain } from "@/lib/appUrl";
-import { cleanName, eventSlugError, isNameTakenError, isNameFormatError, EVENT_SLUG_HINT, NAME_TAKEN } from "@/lib/shortLinks";
+import { cleanName, eventSlugError, isNameTakenError, isNameFormatError, wantsEventSlugField, EVENT_SLUG_FIELD_ID, EVENT_SLUG_HINT, NAME_TAKEN } from "@/lib/shortLinks";
 
 export default function EditEvent() {
   const { id } = useParams();
@@ -135,6 +135,18 @@ export default function EditEvent() {
     }
   }
 
+  // A link that ends in #short-link (the promoters page sends hosts here with
+  // it) opens the form at the short link field: in view, and focused.
+  const slugInputRef = useRef(null);
+  const atSlugField = wantsEventSlugField(location.hash);
+  useEffect(() => {
+    if (loading || !original || !atSlugField) return;
+    const el = slugInputRef.current;
+    if (!el) return;
+    el.scrollIntoView({ block: "center" });
+    el.focus({ preventScroll: true });
+  }, [loading, original, atSlugField]);
+
   function updateForm(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
     if (error) setError("");
@@ -145,11 +157,12 @@ export default function EditEvent() {
     if (url) setCoverId("");
   }
 
-  // EventDetails links here with `state.from = "event"`. Going back in history
+  // EventDetails links here with `state.from = "event"`, and the promoters page
+  // with `state.from = "promoters"` (back to the promoters). Going back in history
   // returns to that page instead of pushing a second copy of it, so its own back
   // arrow (navigate(-1)) leads out to the hub rather than bouncing into this form.
   function returnToEvent() {
-    if (location.state?.from === "event") navigate(-1);
+    if (location.state?.from === "event" || location.state?.from === "promoters") navigate(-1);
     else navigate(`/event/${id}`, { replace: true });
   }
 
@@ -259,11 +272,12 @@ export default function EditEvent() {
 
         {/* Short link name */}
         <div>
-          <Label htmlFor="event-slug" className="text-xs text-muted-foreground uppercase tracking-wider mb-1.5 block">Short link (optional)</Label>
-          <div className={`flex items-center bg-secondary/50 border rounded-xl h-12 overflow-hidden ${slugError ? "border-destructive" : "border-border"}`}>
+          <Label htmlFor={EVENT_SLUG_FIELD_ID} className="text-xs text-muted-foreground uppercase tracking-wider mb-1.5 block">Short link (optional)</Label>
+          <div className={`flex items-center bg-secondary/50 border rounded-xl h-12 overflow-hidden focus-within:ring-2 focus-within:ring-primary/60 ${slugError ? "border-destructive" : "border-border"}`}>
             <span className="pl-3 text-sm text-muted-foreground whitespace-nowrap select-none">{getLinkDomain().replace(/^https?:\/\//, "")}/e/</span>
             <input
-              id="event-slug"
+              id={EVENT_SLUG_FIELD_ID}
+              ref={slugInputRef}
               value={slug}
               onChange={(e) => {
                 const v = e.target.value.toLowerCase();

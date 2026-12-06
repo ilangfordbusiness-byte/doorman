@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import {
   EVENT_SLUG_HINT, LINK_NAME_HINT, cleanName, displayUrl, eventShareUrl, eventSlugError, isNameFormatError,
   isNameTakenError, isShortUrl, linkNameError, promoterShareUrl, shortLinkTarget,
+  EVENT_SLUG_FIELD_HASH, eventSlugEditPath, hasEventSlug, wantsEventSlugField,
 } from "../../src/lib/shortLinks.js";
 
 const D = "https://thedoorman.app";
@@ -132,4 +133,34 @@ test("shortLinkTarget output parses back to the same event id and ref", () => {
   assert.equal(u.pathname, `/event/${EID}`);
   assert.equal(u.searchParams.get("ref"), "ab12cd34ef");
   assert.equal(u.searchParams.get("utm_source"), "ig");
+});
+
+test("hasEventSlug: only a valid, non-empty event slug turns short links on", () => {
+  assert.equal(hasEventSlug({ id: EID, slug: "white-party" }), true);
+  assert.equal(hasEventSlug({ id: EID, slug: " White-Party " }), true);
+  for (const off of [null, undefined, {}, { id: EID }, { slug: null }, { slug: "" }, { slug: "   " }, { slug: "ab" }, { slug: "white party" }]) {
+    assert.equal(hasEventSlug(off), false, JSON.stringify(off));
+  }
+});
+
+test("hasEventSlug agrees with promoterShareUrl: no event slug means the long link", () => {
+  const promoter = { event_id: EID, tracking_code: "ab12cd34ef", link_name: "reframe" };
+  for (const event of [{ id: EID, slug: null }, { id: EID, slug: "white-party" }, { id: EID, slug: "ab" }]) {
+    assert.equal(isShortUrl(promoterShareUrl(D, event, promoter)), hasEventSlug(event), JSON.stringify(event));
+  }
+});
+
+test("eventSlugEditPath: the edit page, at the short link field", () => {
+  assert.equal(eventSlugEditPath(EID), `/event/${EID}/edit#short-link`);
+  const u = new URL(eventSlugEditPath(EID), D);
+  assert.equal(u.pathname, `/event/${EID}/edit`);
+  assert.equal(u.hash, EVENT_SLUG_FIELD_HASH);
+  assert.equal(wantsEventSlugField(u.hash), true);
+});
+
+test("wantsEventSlugField: only the short link hash", () => {
+  assert.equal(wantsEventSlugField("#short-link"), true);
+  for (const no of ["", null, undefined, "#", "#tickets", "short-link", "#short-link-2", "#Short-Link"]) {
+    assert.equal(wantsEventSlugField(no), false, String(no));
+  }
 });
