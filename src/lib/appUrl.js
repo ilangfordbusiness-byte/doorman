@@ -1,4 +1,5 @@
 import { isNative } from "@/lib/native";
+import { appPathOf } from "@/lib/deepLinks";
 
 // URL helpers that must work both on the web (origin = the site) and inside
 // the native shell (origin = capacitor://localhost, which no email, Stripe
@@ -49,15 +50,10 @@ export function appBaseUrl() {
 // this app — the WebView origin or the public site — otherwise null. Used for
 // post-login "next" targets and deep links so we never navigate off-site.
 export function toAppPath(urlLike) {
-  if (!urlLike) return null;
-  try {
-    const url = new URL(String(urlLike), window.location.origin);
-    const ours = new Set([window.location.origin, appBaseUrl(), getLinkDomain()]);
-    if (!ours.has(url.origin)) return null;
-    return url.pathname + url.search + url.hash;
-  } catch {
-    return null;
-  }
+  // The public site always counts, also when a host changed the share domain
+  // on this phone: iOS still opens thedoorman.app links in the app.
+  return appPathOf(urlLike, window.location.origin,
+    [window.location.origin, appBaseUrl(), getLinkDomain(), DEFAULT_LINK_DOMAIN]);
 }
 
 // Chat apps (iMessage, WhatsApp, …) cache a link's preview card per URL for
