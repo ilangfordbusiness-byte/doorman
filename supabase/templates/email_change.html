@@ -10,9 +10,9 @@
       <p style="margin:0;"><span class="gbs"><span class="gbd">Your tickets and guestlist spots move with your account. Confirm from both addresses and the change takes effect.</span></span></p>
     </div>
     <div style="text-align:center;margin:24px 0 20px;">
-      <a class="gp-7c3aed" href="{{ .SiteURL }}/auth/confirm?type=email_change&amp;token_hash={{ .TokenHash }}" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:14px 28px;border-radius:12px;"><span class="gbs"><span class="gbd">Confirm email change</span></span></a>
+      <a class="gp-7c3aed" href="{{ .SiteURL }}/confirm-email?type=email_change&amp;token_hash={{ .TokenHash }}" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:14px 28px;border-radius:12px;"><span class="gbs"><span class="gbd">Confirm email change</span></span></a>
     </div>
-    <p style="margin:0;text-align:center;font-size:11px;line-height:1.6;color:#7a6aa6;">This link works once and expires in an hour. If the button does not open, copy this address into your browser:<br>{{ .SiteURL }}/auth/confirm?type=email_change&amp;token_hash={{ .TokenHash }}</p>
+    <p style="margin:0;text-align:center;font-size:11px;line-height:1.6;color:#7a6aa6;">This link works once and expires in an hour. If the button does not open, copy this address into your browser:<br>{{ .SiteURL }}/confirm-email?type=email_change&amp;token_hash={{ .TokenHash }}</p>
     <p style="margin:16px 0 0;text-align:center;font-size:11px;line-height:1.6;color:#7a6aa6;">If you didn't request this change, ignore this email and nothing will change.</p>
     <p style="margin:24px 0 0;text-align:center;font-size:10px;color:#6e6e82;">DoorMan · guestlists, tickets and door check-in for events · <a href="{{ .SiteURL }}" style="color:#6e6e82;text-decoration:underline;">thedoorman.app</a></p>
   </div>
