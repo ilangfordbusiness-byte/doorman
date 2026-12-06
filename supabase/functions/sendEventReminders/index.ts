@@ -21,11 +21,13 @@ Deno.serve(async (req) => {
     const now = new Date();
     const utcDay = (offset: number) =>
       new Date(now.getTime() + offset * 86_400_000).toISOString().split('T')[0];
-    const { data: candidates } = await svc.from('events').select('*')
+    // deno-lint-ignore no-explicit-any
+    const candidates = await selectAll<any>((from, to) => svc.from('events').select('*')
       .eq('status', 'published')
       .gte('date', utcDay(-1))
-      .lte('date', utcDay(8));
-    const events = (candidates ?? [])
+      .lte('date', utcDay(8))
+      .order('id').range(from, to));
+    const events = candidates
       .map((event) => ({ event, offset: daysUntil(event.date, localDate(eventZone(event), now)) }))
       .filter(({ offset }) => offset in LABELS);
     if (!events.length) return json({ ok: true, skipped: 'no upcoming events' });
