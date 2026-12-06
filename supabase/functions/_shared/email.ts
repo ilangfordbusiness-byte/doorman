@@ -250,7 +250,24 @@ export function emailFooter(): string {
   return FOOTER_SLOT;
 }
 
-function withFooter(html: string, unsubUrl: string): string {
+// Gmail on iPhone in dark mode changes the lightness of every colour, which
+// turns our dark email white. Since September 2026 the Gmail apps (iOS and
+// Android, Google accounts) leave an email alone when it declares
+// color-scheme "light only". "Light" here means "do not apply your own dark
+// treatment": our design is already dark. Apple Mail and Outlook do not need
+// it. Added to every outgoing email in withFooter. The auth templates in
+// supabase/templates carry the same two tags by hand.
+export const COLOR_SCHEME_META =
+  '<meta name="color-scheme" content="light only"><meta name="supported-color-schemes" content="light only">';
+
+export function withColorScheme(html: string): string {
+  if (html.includes('name="color-scheme"')) return html;
+  const i = html.indexOf('</head>');
+  return i === -1 ? html : html.slice(0, i) + COLOR_SCHEME_META + html.slice(i);
+}
+
+function withFooter(rawHtml: string, unsubUrl: string): string {
+  const html = withColorScheme(rawHtml);
   const footer = `<p style="margin:24px 0 0;text-align:center;font-size:10px;color:#3a3a4a;">Powered by DoorMan</p>
     <p style="margin:12px 0 0;text-align:center;"><a href="${unsubUrl}" style="display:inline-block;padding:6px 14px;border:1px solid #2a2a3a;border-radius:999px;font-size:11px;color:#7a7a9a;text-decoration:none;">Unsubscribe from notification emails</a></p>`;
   if (html.includes(FOOTER_SLOT)) return html.replace(FOOTER_SLOT, footer);
