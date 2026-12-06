@@ -4,13 +4,13 @@
 import { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { appOrigin, emailFooter, escapeHtml, formatEventDateLong, formatTimeRange, sendEmail } from './email.ts';
 
-// Platform cut per ticket sold: a fixed part + 4% of the (post-discount)
+// Platform cut per ticket sold: a fixed part + 6% of the (post-discount)
 // ticket price. The fixed part is per currency, in that currency's minor
 // units: 45p / 45c / 45¢, and 2.00 AED (0.45 AED would be about 9p).
 // Mirrored in src/lib/fees.js; change both together.
 export const PLATFORM_FEE_FIXED_MINOR: Record<string, number> = { gbp: 45, eur: 45, usd: 45, aed: 200 };
 const PLATFORM_FEE_FIXED_FALLBACK_MINOR = 45;
-export const PLATFORM_FEE_PERCENT = 0.04; // 4%
+export const PLATFORM_FEE_PERCENT = 0.06; // 6%
 
 // Lowest price a discount can bring a ticket down to, per currency.
 const MIN_PAID_MINOR: Record<string, number> = { gbp: 50, eur: 50, usd: 50, aed: 200 };
