@@ -2,7 +2,7 @@ import { currencySymbol } from "@/lib/money";
 import { useState, useEffect } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import { api } from "@/api/data";
-import { ArrowLeft, Plus, Copy, Check, Trash2, ExternalLink, Pencil, ChevronDown, Pause, Play } from "lucide-react";
+import { ArrowLeft, Plus, Copy, Check, Trash2, ExternalLink, Pencil, ChevronDown, Pause, Play, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import HomeButton from "@/components/HomeButton";
 import { Input } from "@/components/ui/input";
@@ -11,7 +11,7 @@ import LoadingSpinner from "@/components/LoadingSpinner";
 import { getLinkDomain, setLinkDomain as persistLinkDomain, discountLabel, usesRemaining } from "@/lib/promoterRef";
 import { withPreviewVersion } from "@/lib/appUrl";
 import { EMAIL_NEEDED, EMAIL_RE, isEmailNeededError, promoterEmailError } from "@/lib/promoterEmail";
-import { cleanName, linkNameError, isNameTakenError, isNameFormatError, isShortUrl, displayUrl, promoterShareUrl, LINK_NAME_HINT, NAME_TAKEN } from "@/lib/shortLinks";
+import { cleanName, linkNameError, isNameTakenError, isNameFormatError, isShortUrl, displayUrl, promoterShareUrl, hasEventSlug, eventSlugEditPath, LINK_NAME_HINT, NAME_TAKEN } from "@/lib/shortLinks";
 
 // Colours for each selling promoter: the share bar, legend and avatar.
 const SHARE_COLORS = ["#a78bfa", "#f472b6", "#22d3ee", "#fbbf24", "#34d399", "#fb923c"];
@@ -261,6 +261,13 @@ export default function PromoterPanel() {
   const cur = String(event.currency || "gbp").toLowerCase();
   const sym = currencySymbol(cur);
   const shortDomain = linkDomain.replace(/^https?:\/\//, "");
+  // Without a short link name on the event every promoter link is the long
+  // one, whatever link names the promoters have. Everyone who reaches this
+  // page can edit the event (can_manage, checked in load), so the way to the
+  // event's short link field is offered to all of them.
+  const shortLinksOff = !hasEventSlug(event);
+  const slugEditTo = eventSlugEditPath(id);
+  const slugEditState = { from: "promoters" };
   const totalClicks = promoters.reduce((s, p) => s + Number(p.clicks || 0), 0);
   const totalTickets = promoters.reduce((s, p) => s + Number(p.tickets_sold || 0), 0);
   const totalSales = promoters.reduce((s, p) => s + Number(p.total_sales || 0), 0);
@@ -380,7 +387,7 @@ export default function PromoterPanel() {
             <p className="text-[11px] text-muted-foreground mt-1">Only needed if you pay them a commission.</p>
           </div>
           <div>
-            {event.slug ? (
+            {!shortLinksOff ? (
               <div className={`flex items-center rounded-lg bg-secondary/50 border h-11 px-3 ${linkNameErr ? "border-destructive" : "border-border"}`}>
                 <span className="font-mono text-[12px] text-muted-foreground flex-shrink-0">{shortDomain}/e/{event.slug}/</span>
                 <input
@@ -401,7 +408,7 @@ export default function PromoterPanel() {
               </div>
             ) : (
               <p className="text-[11px] text-muted-foreground leading-relaxed">
-                For short links like <span className="font-mono">{shortDomain}/e/your-event/name</span>, set a short link name for the event in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.
+                For short links like <span className="font-mono">{shortDomain}/e/your-event/name</span>, set a short link name for the event in <Link to={slugEditTo} state={slugEditState} className="underline">Edit event</Link>.
               </p>
             )}
             {linkNameErr && <p className="text-[11px] text-destructive mt-1" role="alert">{linkNameErr}</p>}
@@ -428,6 +435,30 @@ export default function PromoterPanel() {
           <Button className="w-full h-11 rounded-xl font-semibold" onClick={addPromoter} disabled={saving || !name.trim() || cvalue === ""}>
             {saving ? "Creating..." : "Create link"}
           </Button>
+        </div>
+      )}
+
+      {/* Said once, above the list: why every link below is the long one */}
+      {shortLinksOff && (
+        <div className="mt-4 rounded-2xl border border-amber-400/30 bg-amber-400/10 p-4" data-testid="short-links-off">
+          <div className="flex items-start gap-3">
+            <Link2 className="w-4 h-4 text-amber-400 mt-0.5 flex-shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-semibold">Short links are off for this event</p>
+              <p className="text-[12px] text-muted-foreground leading-relaxed mt-1">
+                Set the event&apos;s short link to turn every promoter link into{" "}
+                <span className="font-mono break-all">{shortDomain}/e/&lt;name&gt;/&lt;promoter&gt;</span>.
+                Until then promoters share the long link.
+              </p>
+            </div>
+          </div>
+          <Link
+            to={slugEditTo}
+            state={slugEditState}
+            className="mt-3 w-full h-10 rounded-xl bg-primary text-primary-foreground hover:bg-primary/90 text-sm font-semibold flex items-center justify-center"
+          >
+            Set short link
+          </Link>
         </div>
       )}
 
@@ -516,6 +547,14 @@ export default function PromoterPanel() {
                     {p.email ? <>Account: <span className="text-foreground/80">{p.email}</span></> : "No account linked"}
                   </p>
 
+                  {shortLinksOff && (
+                    <p className="text-[12px] text-amber-400/90 leading-relaxed" data-testid="promoter-short-link-off">
+                      {p.link_name
+                        ? <>Link name <span className="font-mono">{p.link_name}</span> is saved, but it is not in use: the event has no short link yet.</>
+                        : <>A link name is not enough for a short link: the event has no short link yet.</>}
+                    </p>
+                  )}
+
                   {editEmailId === p.id && (
                     <div className="space-y-1.5">
                       <Input
@@ -557,9 +596,9 @@ export default function PromoterPanel() {
                         ? <p className="text-[11px] text-destructive" role="alert">{editLinkErr}</p>
                         : (
                           <p className="text-[10px] text-muted-foreground leading-relaxed">
-                            {event.slug
-                              ? <>{LINK_NAME_HINT}. Leave empty to use the long link.{p.link_name ? " Changing it breaks the short link they already shared." : ""}</>
-                              : <>Short links also need a short link name for the event. Set it in <Link to={`/event/${id}/edit`} className="underline">Edit event</Link>.</>}
+                            {shortLinksOff
+                              ? <>{LINK_NAME_HINT}. It is used once the event has a short link.</>
+                              : <>{LINK_NAME_HINT}. Leave empty to use the long link.{p.link_name ? " Changing it breaks the short link they already shared." : ""}</>}
                           </p>
                         )}
                       <div className="flex gap-2">
@@ -592,7 +631,9 @@ export default function PromoterPanel() {
 
                   <div className="grid grid-cols-2 gap-2 text-[13px]">
                     <button onClick={() => startEditLink(p)} className="h-10 rounded-xl bg-secondary/60 hover:bg-secondary flex items-center justify-center gap-1.5">
-                      <Pencil className="w-3.5 h-3.5" /> {p.link_name ? "Edit short link" : "Set short link"}
+                      <Pencil className="w-3.5 h-3.5" /> {shortLinksOff
+                        ? (p.link_name ? "Edit link name" : "Set link name")
+                        : (p.link_name ? "Edit short link" : "Set short link")}
                     </button>
                     <button onClick={() => startEditDiscount(p)} className="h-10 rounded-xl bg-secondary/60 hover:bg-secondary">
                       {label ? "Edit discount" : "Add discount"}

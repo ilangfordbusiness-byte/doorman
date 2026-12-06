@@ -8,11 +8,11 @@ export function Skeleton({ className = "" }) {
   );
 }
 
-// A placeholder shaped like an EventCard (square cover + title/subtitle lines).
+// A placeholder shaped like an EventCard (4:5 cover + title/subtitle lines).
 export function SkeletonEventCard() {
   return (
     <div className="rounded-2xl overflow-hidden bg-card border border-border">
-      <Skeleton className="w-full aspect-square rounded-none" />
+      <Skeleton className="w-full aspect-[4/5] rounded-none" />
       <div className="p-4 space-y-2">
         <Skeleton className="h-4 w-3/4" />
         <Skeleton className="h-3 w-1/2" />
