@@ -2714,47 +2714,18 @@ begin
     end if;
     perform pg_temp.ok('sign-up ownership: server-made accounts keep their password');
 
-    -- ---- old unconfirmed accounts are removed, without taking rows with them ----
-    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
-                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
-    values
-      ('00000000-0000-0000-0000-000000000000', v_u4, 'authenticated', 'authenticated',
-       'stale@signup.test', 'hash-four', '{}', '{}', now() - interval '8 days', now()),
-      ('00000000-0000-0000-0000-000000000000', v_u5, 'authenticated', 'authenticated',
-       'stale.used@signup.test', 'hash-five', '{}', '{}', now() - interval '8 days', now());
-    -- a row linked the old way (at sign-up), as existing data has them
-    insert into public.event_staff (event_id, email, name, user_id)
-    values (v_so_ev, 'stale@signup.test', 'Old link', v_u4) returning id into v_staff;
-    insert into public.friend_requests (sender_id, receiver_id) values (alice, v_u5);
-    v_n := public.purge_unconfirmed_accounts();
-    if exists (select 1 from auth.users where id = v_u4) then
-      raise exception 'FAIL: an 8-day-old unconfirmed account was not removed';
+    -- ---- unconfirmed accounts are never deleted automatically ----
+    -- (20261215120000_no_account_purge.sql): no job and no function to do it.
+    if exists (select 1 from cron.job
+                where jobname = 'purge-unconfirmed-accounts'
+                   or command ilike '%purge_unconfirmed%') then
+      raise exception 'FAIL: a job that deletes unconfirmed accounts is scheduled';
     end if;
-    if (select count(*) from public.event_staff where id = v_staff and user_id is null) <> 1 then
-      raise exception 'FAIL: removing an unconfirmed account deleted its staff row or left it linked';
+    if exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                where n.nspname = 'public' and p.proname = 'purge_unconfirmed_accounts') then
+      raise exception 'FAIL: the function that deletes unconfirmed accounts still exists';
     end if;
-    if not exists (select 1 from auth.users where id = v_u5) then
-      raise exception 'FAIL: an unconfirmed account that other rows point at was removed';
-    end if;
-    if (select count(*) from auth.users where id in (v_u1, v_u2, v_u3, v_u6)) <> 4 then
-      raise exception 'FAIL: the purge removed a confirmed account';
-    end if;
-    if v_n < 1 then raise exception 'FAIL: purge reported % removals', v_n; end if;
-    -- a signed-in user cannot run it: a fresh old account must survive the try
-    insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
-                            raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
-    values ('00000000-0000-0000-0000-000000000000', v_u4, 'authenticated', 'authenticated',
-            'stale@signup.test', 'hash-four', '{}', '{}', now() - interval '8 days', now());
-    perform pg_temp.impersonate(dave, 'dave@test.dev');
-    begin
-      perform public.purge_unconfirmed_accounts();
-    exception when others then null;
-    end;
-    execute 'reset role';
-    if not exists (select 1 from auth.users where id = v_u4) then
-      raise exception 'FAIL: a signed-in user can run the purge';
-    end if;
-    perform pg_temp.ok('sign-up ownership: old unconfirmed accounts are purged, rows are kept unlinked');
+    perform pg_temp.ok('sign-up ownership: unconfirmed accounts are never deleted automatically');
 
     -- ---- an email-change link belongs to the account that asked for it ----
     update auth.users set email_change = 'new@signup.test',
