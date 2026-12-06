@@ -2,6 +2,7 @@
 // units from the UI and are stored as minor units.
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
 import { PAYOUT_SETUP_ERROR, resolvePayoutAccount } from '../_shared/connect.ts';
+import { loadEventFee } from '../_shared/fees.ts';
 import { formatMoney, minTierPriceMinor } from '../_shared/tickets.ts';
 
 // Optional scheduled release. `undefined` = field absent, `null`/'' = clear the
@@ -81,7 +82,7 @@ Deno.serve(async (req) => {
       // is no free path through checkout, so 0 is refused like any low price.
       // update_tier has no price field: a tier's price never changes after this.
       const priceMinor = Math.round(Number(price) * 100);
-      const minPriceMinor = minTierPriceMinor(evt.fee_mode, evt.currency);
+      const minPriceMinor = minTierPriceMinor(evt.fee_mode, evt.currency, await loadEventFee(svc, evt));
       if (!Number.isFinite(priceMinor) || priceMinor < minPriceMinor) {
         return json({
           error: `The minimum ticket price for this event is ${formatMoney(minPriceMinor, String(evt.currency || 'gbp'))}. To run a free event, don't add ticket tiers.`,

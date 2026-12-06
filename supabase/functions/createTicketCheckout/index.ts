@@ -5,6 +5,7 @@ import {
   capDiscountsMinor, clampCommissionMinor, computeFeeMinor, computePromoterDiscountMinor,
   formatMoney, minTierPriceMinor, promoterDiscountAvailable,
 } from '../_shared/tickets.ts';
+import { loadEventFee } from '../_shared/fees.ts';
 import { PAYOUT_SETUP_ERROR, resolvePayoutAccount } from '../_shared/connect.ts';
 import { metaConfigForEvent } from '../_shared/meta.ts';
 import { allowedOrigins, safeRedirect, withParam } from '../_shared/origins.ts';
@@ -55,10 +56,16 @@ Deno.serve(async (req) => {
 
     const unitMinor = Number(tier.price_minor);
 
+    // The platform fee for this event: its own override where an admin set
+    // one, else the default from app_config. Read once, here, and used for
+    // every amount below. The order stores the result (platform_fee_minor) and
+    // nothing recomputes it later, so a fee change never alters an old order.
+    const fee = await loadEventFee(svc, event);
+
     // Tier creation refuses these prices, but older tiers exist and a host can
     // change the event's fee mode or currency after creating a tier. Stop here,
     // before any seat is held or order written, with a message the buyer can use.
-    const minPriceMinor = minTierPriceMinor(event.fee_mode, currency);
+    const minPriceMinor = minTierPriceMinor(event.fee_mode, currency, fee);
     if (unitMinor < minPriceMinor) {
       return json({
         error: `This ticket can't be sold online at ${formatMoney(unitMinor, currency)} because the minimum price is ${formatMoney(minPriceMinor, currency)}. Please let the host know.`,
@@ -104,7 +111,7 @@ Deno.serve(async (req) => {
     // order are these trimmed ones, so a discount trimmed to nothing records 0
     // and doesn't count as a use of the promoter discount (record_promoter_sale).
     const discounts = capDiscountsMinor(
-      unitMinor, promoterDiscountMinor, promoDiscountMinor, event.fee_mode, currency,
+      unitMinor, promoterDiscountMinor, promoDiscountMinor, event.fee_mode, currency, fee,
     );
     promoterDiscountMinor = discounts.promoter;
     const totalDiscountMinor = discounts.total;
@@ -116,7 +123,7 @@ Deno.serve(async (req) => {
     // fee_mode decides who pays the fee: 'pass_on' adds it to the buyer's
     // total (displayed all-in in the app); 'absorb' deducts it from the host.
     const passOn = event.fee_mode === 'pass_on';
-    const feePerTicketMinor = computeFeeMinor(paid, currency);
+    const feePerTicketMinor = computeFeeMinor(paid, fee);
     const feeMinor = feePerTicketMinor * qty;
     const orderFaceMinor = paid * qty;
     const orderPaidMinor = passOn ? orderFaceMinor + feeMinor : orderFaceMinor;
@@ -241,12 +248,17 @@ Deno.serve(async (req) => {
     // to the host's currency at payout, costing two FX fees. That is a Stripe
     // dashboard setting, not a code path; see DEPLOYMENT.md.
     params.append('payment_intent_data[transfer_data][destination]', String(payout.accountId));
-    params.append('payment_intent_data[application_fee_amount]', String(feeMinor + commissionMinor));
+    // An event on a zero fee with no commission has nothing to keep back: the
+    // parameter is left out (Stripe wants a positive amount) and the whole
+    // charge goes to the host.
+    if (feeMinor + commissionMinor > 0) {
+      params.append('payment_intent_data[application_fee_amount]', String(feeMinor + commissionMinor));
+    }
     params.append('line_items[0][quantity]', String(qty));
     params.append('line_items[0][price_data][currency]', currency);
     params.append('line_items[0][price_data][unit_amount]', String(paid));
     params.append('line_items[0][price_data][product_data][name]', `${event.title} — ${tier.name}`);
-    if (passOn) {
+    if (passOn && feePerTicketMinor > 0) {
       // Buyer-paid booking fee as its own line so the Stripe receipt matches
       // the app's all-in price breakdown.
       params.append('line_items[1][quantity]', String(qty));

@@ -1,4 +1,6 @@
-import { EVENT_CURRENCIES, feeLabel } from "@/lib/money";
+import { EVENT_CURRENCIES } from "@/lib/money";
+import { feeLabel } from "@/lib/fees";
+import { useEventFee } from "@/hooks/useEventFee";
 import TimeZoneSelect from "@/components/TimeZoneSelect";
 import { DEFAULT_TZ } from "@/lib/eventTime";
 import { useState, useEffect } from "react";
@@ -70,6 +72,14 @@ export default function EditEvent() {
     fee_mode: "absorb",
     visibility: "show_names",
     instagram: "",
+  });
+
+  // This event's platform fee: its own (set by an admin) or the default. The
+  // host only sees it; there is nothing here to change it.
+  const { fee } = useEventFee({
+    currency: form.currency,
+    fee_percent: original?.fee_percent,
+    fee_fixed_minor: original?.fee_fixed_minor,
   });
 
   useEffect(() => {
@@ -473,7 +483,7 @@ export default function EditEvent() {
                 </select>
               </div>
               <div>
-                <Label className="text-xs text-muted-foreground uppercase tracking-wider mb-1.5 block">Booking Fee ({feeLabel(form.currency)})</Label>
+                <Label className="text-xs text-muted-foreground uppercase tracking-wider mb-1.5 block">Booking Fee ({feeLabel(form.currency, fee)})</Label>
                 <div className="space-y-2">
                   {[
                     { v: "pass_on", l: "Added at checkout", d: "Buyers see your set price while browsing; the booking fee is added at checkout. You receive full face value." },
@@ -507,7 +517,7 @@ export default function EditEvent() {
                   ))}
                 </div>
               </div>
-              <TicketingPanel eventId={id} paid={form.is_paid} currency={form.currency} stripeActive={stripeActive} feeMode={form.fee_mode} />
+              <TicketingPanel eventId={id} paid={form.is_paid} currency={form.currency} stripeActive={stripeActive} feeMode={form.fee_mode} fee={fee} />
             </>
           )}
         </div>

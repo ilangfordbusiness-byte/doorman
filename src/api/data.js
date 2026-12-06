@@ -100,7 +100,7 @@ const ENTITIES = {
       description, entry_notes, instagram, is_public, discoverable, capacity,
       requests_open, plus_one_allowed, status, is_paid, currency, fee_mode,
       visibility, lineup_style, live_qr, hide_location_until_approved,
-      slug, created_at, updated_at,
+      slug, fee_percent, fee_fixed_minor, created_at, updated_at,
       host:profiles!events_host_id_fkey(${PROFILE_JOIN}),
       co_host_rows:event_co_hosts(id, email, status, user_id,
         profile:profiles(full_name, avatar_url, email)),
@@ -165,6 +165,11 @@ const ENTITIES = {
         hide_location_until_approved: r.hide_location_until_approved,
         // Short link name (/e/<slug>); null when the host has not set one.
         slug: r.slug ?? null,
+        // An admin's fee override for this event; null = the platform default.
+        // Read-only here: fromApp never sends them and clients have no grant.
+        // Resolve with effectiveFee (src/lib/fees.js), never read them raw.
+        fee_percent: r.fee_percent ?? null,
+        fee_fixed_minor: r.fee_fixed_minor ?? null,
         business_id: r.business_id,
         host_id: r.host_id,
         host_email: r.host?.email ?? null,
@@ -271,7 +276,7 @@ const ENTITIES = {
         "plus_one_allowed, status, is_paid, currency, fee_mode, visibility, lineup_style, " +
         "live_qr, hide_location_until_approved, created_at, updated_at";
       const read = (c) => supabase.from("events").select(c).eq("id", eventId).maybeSingle();
-      let { data: ev, error } = await read(`${cols}, slug`);
+      let { data: ev, error } = await read(`${cols}, slug, fee_percent, fee_fixed_minor`);
       // Same guard as the entity read (see fallbackSelect below).
       if (isMissingColumn(error)) ({ data: ev, error } = await read(cols));
       if (error) throw error;
@@ -863,10 +868,13 @@ function applySort(q, sort) {
   return q.order(col, { ascending: !desc });
 }
 
-// events.slug arrives with the short-links migration. Until that migration is
-// applied the Event read falls back to the same column list without it; a new
-// event never has a slug, so inserts always read back without it.
-ENTITIES.Event.fallbackSelect = ENTITIES.Event.select.replace(/\bslug,\s*/, "");
+// events.slug arrives with the short-links migration and the two fee override
+// columns with the per-event-fees migration. Until those are applied the Event
+// read falls back to the same column list without them (no slug, and the
+// default fee). A new event never has a slug or a fee override, so inserts
+// always read back without them.
+ENTITIES.Event.fallbackSelect = ENTITIES.Event.select
+  .replace(/\bslug,\s*/, "").replace(/\bfee_percent,\s*fee_fixed_minor,\s*/, "");
 
 // ---------------------------------------------------------------------------
 // Entity factory
@@ -1541,15 +1549,39 @@ const admin = {
     return data;
   },
   async listEvents({ search } = {}) {
-    let q = supabase
-      .from("events")
-      .select("id, title, date, status, host_id, business_id, is_paid, currency, created_at")
-      .order("created_at", { ascending: false })
-      .limit(100);
-    if (search) q = q.ilike("title", `%${search}%`);
-    const { data, error } = await q;
+    const cols = "id, title, date, status, host_id, business_id, is_paid, currency, fee_mode, created_at";
+    const run = (select) => {
+      let q = supabase.from("events").select(select)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (search) q = q.ilike("title", `%${search}%`);
+      return q;
+    };
+    let { data, error } = await run(`${cols}, fee_percent, fee_fixed_minor`);
+    // Web app live before the per-event-fees migration: list without the fee.
+    if (isMissingColumn(error)) ({ data, error } = await run(cols));
     throwOn(error);
     return data ?? [];
+  },
+  // Platform fee. Writes go through adminEvents (service role + admin check);
+  // no client has a grant on these columns. percent is a percentage number
+  // (2.4 = 2.4%), fixed parts are integer minor units. null on an event's part
+  // puts that part back on the default.
+  setDefaultFee({ percent, fixedMinor }) {
+    return invokeEdge("adminEvents", {
+      action: "set_default_fee", fee_percent: percent, fee_fixed_minor: fixedMinor,
+    });
+  },
+  async setEventFee(eventId, { percent, fixedMinor }) {
+    const { data } = await invokeEdge("adminEvents", {
+      action: "set_fee", event_id: eventId, fee_percent: percent, fee_fixed_minor: fixedMinor,
+    });
+    return data;
+  },
+  // Every event with its own fee, with tickets_sold.
+  async listCustomFeeEvents() {
+    const { data } = await invokeEdge("adminEvents", { action: "list_custom_fees" });
+    return data?.events ?? [];
   },
   updateEventStatus(eventId, action) {
     return invokeEdge("adminEvents", { action, event_id: eventId });
@@ -1843,6 +1875,27 @@ const appConfig = {
     const { data, error } = await supabase.from("app_config").select("ios_min_version").maybeSingle();
     throwOn(error);
     return data?.ios_min_version ?? null;
+  },
+  // The default platform fee: { percent, fixedMinor: { gbp, eur, usd, aed } },
+  // percent as a percentage number (2.4 = 2.4%). Public read. Returns null
+  // when the database does not have the fee columns yet (web app live before
+  // the migration); callers then use FALLBACK_FEE_DEFAULTS from lib/fees.js.
+  async feeDefaults() {
+    const { data, error } = await supabase.from("app_config")
+      .select("fee_percent, fee_fixed_gbp_minor, fee_fixed_eur_minor, fee_fixed_usd_minor, fee_fixed_aed_minor")
+      .maybeSingle();
+    if (isMissingColumn(error)) return null;
+    throwOn(error);
+    if (!data) return null;
+    return {
+      percent: Number(data.fee_percent),
+      fixedMinor: {
+        gbp: Number(data.fee_fixed_gbp_minor),
+        eur: Number(data.fee_fixed_eur_minor),
+        usd: Number(data.fee_fixed_usd_minor),
+        aed: Number(data.fee_fixed_aed_minor),
+      },
+    };
   },
 };
 
