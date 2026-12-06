@@ -31,8 +31,8 @@ export function formatMoney(minor, code) {
   return formatMajor((Number(minor) || 0) / 100, code);
 }
 
-// The platform fee as copy: "45p + 4% per ticket", "45¢ + 4% per ticket",
-// "€0.45 + 4% per ticket", "AED 2.00 + 4% per ticket".
+// The platform fee as copy: "45p + 6% per ticket", "45¢ + 6% per ticket",
+// "€0.45 + 6% per ticket", "AED 2.00 + 6% per ticket".
 export function feeLabel(code) {
   const c = String(code || "gbp").toLowerCase();
   const fixedMinor = feeFixedMinor(c);
