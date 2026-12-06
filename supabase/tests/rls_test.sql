@@ -2526,5 +2526,188 @@ begin
   end if;
   perform pg_temp.ok('views are read-only for anon and authenticated');
 
+  -- ---- new-event push: one claim per event, live events only, a cap ----
+  execute 'reset role';
+  declare
+    v_np_pub uuid; v_np_priv uuid; v_np_third uuid; v_np_fourth uuid; v_np_other uuid;
+    v_np_biz uuid; v_np_ans text; v_np_n int; v_np_ids uuid[];
+    v_np_soon date := current_date + 30;
+    carol uuid := '33333333-3333-3333-3333-333333333333';
+  begin
+    -- service-role only: table and functions
+    if exists (
+      select 1 from unnest(array['anon', 'authenticated']) r(role),
+                    unnest(array['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p(priv)
+       where has_table_privilege(r.role, 'public.event_live_pushes', p.priv)
+    ) then raise exception 'FAIL: a client role has a privilege on event_live_pushes'; end if;
+    if not has_table_privilege('service_role', 'public.event_live_pushes', 'INSERT') then
+      raise exception 'FAIL: service_role cannot write event_live_pushes';
+    end if;
+    if exists (
+      select 1 from unnest(array['anon', 'authenticated']) r(role),
+                    unnest(array['public.claim_event_live_push(uuid, integer, interval)',
+                                 'public.push_users_without_entry(uuid, text[], uuid[])',
+                                 'public.event_is_live(public.events)',
+                                 'public.trg_event_live_push()']) f(fn)
+       where has_function_privilege(r.role, f.fn, 'EXECUTE')
+    ) then raise exception 'FAIL: a client role can run a new-event push function'; end if;
+    if not has_function_privilege('service_role', 'public.claim_event_live_push(uuid, integer, interval)', 'EXECUTE')
+       or not has_function_privilege('service_role', 'public.push_users_without_entry(uuid, text[], uuid[])', 'EXECUTE') then
+      raise exception 'FAIL: service_role cannot run the new-event push functions';
+    end if;
+    perform pg_temp.ok('new-event push: table and functions are service-role only');
+
+    -- dave is the host here; he has had no push before
+    delete from public.event_live_pushes where host_id = dave;
+
+    -- a public, published, upcoming event: one claim, then never again.
+    -- (The insert also goes through the events_live_push_insert trigger; with
+    -- no Vault secrets it sends nothing, and the insert works.)
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NP public', v_np_soon, '21:00', 'published', true) returning id into v_np_pub;
+    v_np_ans := public.claim_event_live_push(v_np_pub);
+    if v_np_ans <> 'send' then raise exception 'FAIL: a public event was not claimed (%)', v_np_ans; end if;
+    v_np_ans := public.claim_event_live_push(v_np_pub);
+    if v_np_ans <> 'already' then raise exception 'FAIL: a second call claimed again (%)', v_np_ans; end if;
+    update public.events set title = 'NP public, edited', date = v_np_soon + 1 where id = v_np_pub;
+    v_np_ans := public.claim_event_live_push(v_np_pub);
+    if v_np_ans <> 'already' then raise exception 'FAIL: an edit made the event claimable again (%)', v_np_ans; end if;
+    select count(*) into v_np_n from public.event_live_pushes where event_id = v_np_pub and outcome = 'send';
+    if v_np_n <> 1 then raise exception 'FAIL: % claim rows for one event', v_np_n; end if;
+    perform pg_temp.ok('new-event push: a public event is claimed one time; a second call and an edit get nothing');
+
+    -- a private event is never claimed, and leaves no row ...
+    insert into public.events (host_id, title, date, start_time, status, is_public, discoverable)
+      values (dave, 'NP private', v_np_soon, '21:00', 'published', false, false) returning id into v_np_priv;
+    v_np_ans := public.claim_event_live_push(v_np_priv);
+    if v_np_ans <> 'not_live' then raise exception 'FAIL: a private event was claimed (%)', v_np_ans; end if;
+    if exists (select 1 from public.event_live_pushes where event_id = v_np_priv) then
+      raise exception 'FAIL: a private event got a claim row';
+    end if;
+    -- ... until it is made public: then one time
+    update public.events set is_public = true where id = v_np_priv;
+    v_np_ans := public.claim_event_live_push(v_np_priv);
+    if v_np_ans <> 'send' then raise exception 'FAIL: private then public was not claimed (%)', v_np_ans; end if;
+    update public.events set is_public = false where id = v_np_priv;
+    update public.events set is_public = true where id = v_np_priv;
+    v_np_ans := public.claim_event_live_push(v_np_priv);
+    if v_np_ans <> 'already' then raise exception 'FAIL: public again claimed again (%)', v_np_ans; end if;
+    perform pg_temp.ok('new-event push: a private event is not claimed; made public, it is claimed one time');
+
+    -- the cap: dave has 2 in 24 hours, so the third gets 'capped' for good
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NP third', v_np_soon, '21:00', 'published', true) returning id into v_np_third;
+    v_np_ans := public.claim_event_live_push(v_np_third);
+    if v_np_ans <> 'capped' then raise exception 'FAIL: the third event in 24h was not capped (%)', v_np_ans; end if;
+    -- a day later dave can push again, but the capped event stays silent
+    update public.event_live_pushes set created_at = created_at - interval '25 hours' where host_id = dave;
+    v_np_ans := public.claim_event_live_push(v_np_third);
+    if v_np_ans <> 'already' then raise exception 'FAIL: a capped event pushed later (%)', v_np_ans; end if;
+    insert into public.events (host_id, title, date, start_time, status, is_public, discoverable)
+      values (dave, 'NP fourth, listed', v_np_soon, '21:00', 'published', false, true) returning id into v_np_fourth;
+    v_np_ans := public.claim_event_live_push(v_np_fourth);
+    if v_np_ans <> 'send' then raise exception 'FAIL: the cap did not end after 24h, or a discoverable event is not live (%)', v_np_ans; end if;
+    perform pg_temp.ok('new-event push: at most 2 per host in 24 hours; a capped event never pushes; discoverable counts as live');
+
+    -- the cap also counts a business: two hosts, one business
+    insert into public.business_accounts (owner_id, business_email, business_name)
+      values (alice, 'np-biz@test.dev', 'NP Biz') returning id into v_np_biz;
+    delete from public.event_live_pushes where host_id in (alice, bob, carol);
+    insert into public.events (host_id, business_id, title, date, start_time, status, is_public)
+      values (alice, v_np_biz, 'NP biz 1', v_np_soon, '21:00', 'published', true) returning id into v_np_other;
+    if public.claim_event_live_push(v_np_other) <> 'send' then raise exception 'FAIL: business event 1'; end if;
+    insert into public.events (host_id, business_id, title, date, start_time, status, is_public)
+      values (bob, v_np_biz, 'NP biz 2', v_np_soon, '21:00', 'published', true) returning id into v_np_other;
+    if public.claim_event_live_push(v_np_other) <> 'send' then raise exception 'FAIL: business event 2'; end if;
+    insert into public.events (host_id, business_id, title, date, start_time, status, is_public)
+      values (carol, v_np_biz, 'NP biz 3', v_np_soon, '21:00', 'published', true) returning id into v_np_other;
+    v_np_ans := public.claim_event_live_push(v_np_other);
+    if v_np_ans <> 'capped' then raise exception 'FAIL: a business got a third push through another host (%)', v_np_ans; end if;
+    -- carol's own (personal) events are not held back by the business
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (carol, 'NP carol personal', v_np_soon, '21:00', 'published', true) returning id into v_np_other;
+    v_np_ans := public.claim_event_live_push(v_np_other);
+    if v_np_ans <> 'send' then raise exception 'FAIL: a personal event was capped by a business (%)', v_np_ans; end if;
+    perform pg_temp.ok('new-event push: the cap counts a business across its hosts');
+
+    -- never live: draft, cancelled, completed, in the past, banned host, no such event
+    delete from public.event_live_pushes where host_id = dave;
+    for v_np_ans in select unnest(array['draft', 'cancelled', 'completed']) loop
+      insert into public.events (host_id, title, date, start_time, status, is_public)
+        values (dave, 'NP ' || v_np_ans, v_np_soon, '21:00', v_np_ans, true) returning id into v_np_other;
+      if public.claim_event_live_push(v_np_other) <> 'not_live' then
+        raise exception 'FAIL: a % event was claimed', v_np_ans;
+      end if;
+    end loop;
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NP past', current_date - 2, '21:00', 'published', true) returning id into v_np_other;
+    if public.claim_event_live_push(v_np_other) <> 'not_live' then raise exception 'FAIL: a past event was claimed'; end if;
+    update public.profiles set banned_at = now() where id = dave;
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'NP banned host', v_np_soon, '21:00', 'published', true) returning id into v_np_other;
+    if public.claim_event_live_push(v_np_other) <> 'not_live' then raise exception 'FAIL: a banned host''s event was claimed'; end if;
+    update public.profiles set banned_at = null where id = dave;
+    if public.claim_event_live_push(gen_random_uuid()) <> 'not_found' then raise exception 'FAIL: an unknown event id'; end if;
+    if exists (select 1 from public.event_live_pushes where host_id = dave) then
+      raise exception 'FAIL: an event that is not live got a claim row';
+    end if;
+    perform pg_temp.ok('new-event push: draft, cancelled, completed, past and banned-host events are never claimed');
+
+    -- the audience: users with a device and no entry for the event
+    delete from public.push_devices;
+    delete from public.user_blocks;  -- blocks left by the checks above
+    insert into public.push_devices (token, user_id) values
+      (repeat('a1', 32), alice), (repeat('a2', 32), alice),
+      (repeat('b1', 32), bob), (repeat('c1', 32), carol), (repeat('d1', 32), dave);
+    -- bob has a ticket by user id; carol has one by email only, in another case
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status)
+      values (v_np_pub, bob, 'bob@test.dev', 'approved');
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status)
+      values (v_np_pub, null, 'CAROL@Test.Dev', 'invited');
+    -- a phone-only entry with alice's number does not make it alice's ticket
+    update public.profiles set phone = '+447700900123' where id = alice;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, guest_phone, status)
+      values (v_np_pub, null, '', '+447700900123', 'approved');
+    v_np_ids := public.push_users_without_entry(v_np_pub, array['invited', 'approved', 'checked_in'], array[dave]);
+    if v_np_ids is distinct from array[alice] then
+      raise exception 'FAIL: audience is % (wanted alice only: no ticket, not the host)', v_np_ids;
+    end if;
+    -- the host is in unless the caller leaves them out
+    v_np_ids := public.push_users_without_entry(v_np_pub);
+    if v_np_ids is distinct from array[alice, dave] then raise exception 'FAIL: audience without exclude is %', v_np_ids; end if;
+    -- another event: nobody has an entry, so everyone but the host
+    v_np_ids := public.push_users_without_entry(v_np_priv, array['invited', 'approved', 'checked_in'], array[dave]);
+    if v_np_ids is distinct from array[alice, bob, carol] then raise exception 'FAIL: audience of an event with no entries is %', v_np_ids; end if;
+    -- a revoked entry is no ticket (default statuses), but it is "has seen the event" (all statuses)
+    update public.guestlist_entries set status = 'revoked' where event_id = v_np_pub and guest_user_id = bob;
+    v_np_ids := public.push_users_without_entry(v_np_pub, array['invited', 'approved', 'checked_in'], array[dave]);
+    if v_np_ids is distinct from array[alice, bob] then raise exception 'FAIL: a revoked entry counted as a ticket (%)', v_np_ids; end if;
+    v_np_ids := public.push_users_without_entry(v_np_pub,
+      array['invited', 'requested', 'approved', 'denied', 'waitlist', 'checked_in', 'revoked'], array[dave]);
+    if v_np_ids is distinct from array[alice] then raise exception 'FAIL: all statuses: audience is %', v_np_ids; end if;
+    -- a block with the host, in either direction, and a banned account
+    insert into public.user_blocks (blocker_id, blocked_id) values (alice, dave);
+    v_np_ids := public.push_users_without_entry(v_np_priv, array['approved'], array[dave]);
+    if v_np_ids is distinct from array[bob, carol] then raise exception 'FAIL: a user who blocked the host is in the audience (%)', v_np_ids; end if;
+    delete from public.user_blocks where blocker_id = alice and blocked_id = dave;
+    insert into public.user_blocks (blocker_id, blocked_id) values (dave, bob);
+    update public.profiles set banned_at = now() where id = carol;
+    v_np_ids := public.push_users_without_entry(v_np_priv, array['approved'], array[dave]);
+    if v_np_ids is distinct from array[alice] then raise exception 'FAIL: a blocked or banned user is in the audience (%)', v_np_ids; end if;
+    update public.profiles set banned_at = null where id = carol;
+    delete from public.user_blocks where blocker_id = dave and blocked_id = bob;
+    update public.profiles set phone = null where id = alice;
+    delete from public.push_devices;
+    perform pg_temp.ok('new-event push: audience is users with a device and no entry (by user id or email, never phone), no host, no blocked or banned');
+
+    -- deleting the event removes its claim
+    delete from public.events where id = v_np_pub;
+    if exists (select 1 from public.event_live_pushes where event_id = v_np_pub) then
+      raise exception 'FAIL: a claim outlived its event';
+    end if;
+    delete from public.events where title like 'NP %';
+    delete from public.business_accounts where id = v_np_biz;
+  end;
+
   execute 'reset role';
 end $test$;

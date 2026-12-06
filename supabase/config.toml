@@ -471,6 +471,11 @@ verify_jwt = false
 [functions.announcePush]
 verify_jwt = false
 
+# notifyEventLive: the new-event push, called by the events_live_push_*
+# triggers with AUTOMATION_SECRET.
+[functions.notifyEventLive]
+verify_jwt = false
+
 # walletPass: the web "Add to Apple Wallet" link is a plain browser navigation
 # with no Authorization header; its HMAC signature is the authentication. The
 # POST paths verify the user JWT in the function (getVerifiedCaller).
