@@ -48,6 +48,7 @@ declare
   v_member uuid;
   v_biz_event uuid;
   v_json jsonb;
+  v_ts_order uuid;
 begin
   -- ---- seed users (as postgres; trigger creates profiles) ----
   insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
@@ -729,6 +730,43 @@ begin
   end if;
   execute 'reset role';
   perform pg_temp.ok('guests can read tier descriptions');
+
+  -- ---- the pass shows the ticket type: guestlist_entries_view.tier_name/_description ----
+  -- One paid order of two seats for bob. Seat 2 was transferred to dave, who
+  -- cannot read bob's order under RLS but must still see his ticket type.
+  update public.ticket_tiers set description = 'Entrance 11:45-12:30' where id = v_id;
+  insert into public.ticket_orders (event_id, tier_id, guest_user_id, guest_email, quantity,
+                                    unit_price_minor, paid_minor, status)
+    values (v_event, v_id, bob, 'bob@test.dev', 2, 500, 1000, 'paid') returning id into v_ts_order;
+  insert into public.guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, order_id)
+    values (v_event, bob, 'bob@test.dev', 'TT seat 1', 'approved', v_ts_order),
+           (v_event, dave, 'dave@test.dev', 'TT seat 2', 'approved', v_ts_order);
+  select name into v_text from public.ticket_tiers where id = v_id;
+  perform pg_temp.impersonate(bob, 'bob@test.dev');
+  if (select tier_name from public.guestlist_entries_view where guest_name = 'TT seat 1') is distinct from v_text
+     or (select tier_description from public.guestlist_entries_view where guest_name = 'TT seat 1')
+        is distinct from 'Entrance 11:45-12:30' then
+    raise exception 'FAIL: the buyer''s pass has no ticket type' using errcode = 'assert_failure';
+  end if;
+  if exists (select 1 from public.guestlist_entries_view
+             where order_id is null and (tier_name is not null or tier_description is not null)) then
+    raise exception 'FAIL: an entry with no order shows a ticket type' using errcode = 'assert_failure';
+  end if;
+  perform pg_temp.impersonate(dave, 'dave@test.dev');
+  if exists (select 1 from public.ticket_orders where id = v_ts_order) then
+    raise exception 'FAIL: test premise: dave can read bob''s order' using errcode = 'assert_failure';
+  end if;
+  if (select tier_description from public.guestlist_entries_view where guest_name = 'TT seat 2')
+     is distinct from 'Entrance 11:45-12:30' then
+    raise exception 'FAIL: a transferred seat''s pass has no ticket type' using errcode = 'assert_failure';
+  end if;
+  if exists (select 1 from public.guestlist_entries_view where guest_name = 'TT seat 1') then
+    raise exception 'FAIL: dave sees bob''s seat through the view' using errcode = 'assert_failure';
+  end if;
+  execute 'reset role';
+  delete from public.guestlist_entries where order_id = v_ts_order;
+  delete from public.ticket_orders where id = v_ts_order;
+  perform pg_temp.ok('the pass view shows the ticket type and description, also on a transferred seat');
 
   -- ---- scheduled tier releases: no seat can be held before release_at ----
   insert into public.ticket_tiers (event_id, name, price_minor, quantity, release_at)

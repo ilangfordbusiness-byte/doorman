@@ -3,7 +3,7 @@
 // On checkout.session.expired, cancels the pending order and frees its seats.
 // verify_jwt=false — authentication is the Stripe signature.
 import { json, serviceClient } from '../_shared/db.ts';
-import { sendTicketConfirmationEmail } from '../_shared/tickets.ts';
+import { sendTicketConfirmationEmail, ticketTypeLabel } from '../_shared/tickets.ts';
 import { sendMetaPurchase } from '../_shared/meta.ts';
 
 async function verifyStripeSignature(rawBody: string, sigHeader: string, secret: string) {
@@ -80,7 +80,7 @@ Deno.serve(async (req) => {
     const order = claimed[0];
 
     const { data: tier } = order.tier_id
-      ? await svc.from('ticket_tiers').select('name').eq('id', order.tier_id).single()
+      ? await svc.from('ticket_tiers').select('name, description').eq('id', order.tier_id).single()
       : { data: null };
 
     // Issue one ticket (entry + QR) per seat purchased. qr_secret comes from
@@ -141,7 +141,7 @@ Deno.serve(async (req) => {
     // Ticket email (all QRs in one email) — non-blocking.
     const { data: event } = await svc.from('events').select('*').eq('id', order.event_id).single();
     try {
-      if (event) await sendTicketConfirmationEmail(svc, entries, event, tier?.name ?? null);
+      if (event) await sendTicketConfirmationEmail(svc, entries, event, ticketTypeLabel(tier));
     } catch (e) {
       console.log('ticketWebhook email send error', e instanceof Error ? e.message : String(e));
     }

@@ -1,7 +1,7 @@
 // Emails a guest their ticket (QR + pass link) for a guestlist entry. Used for
 // free-ticket approvals; paid tickets are emailed from ticketWebhook.
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
-import { sendTicketConfirmationEmail } from '../_shared/tickets.ts';
+import { entryTicketType, sendTicketConfirmationEmail, ticketTypeLabel } from '../_shared/tickets.ts';
 
 Deno.serve(async (req) => {
   const pre = preflight(req);
@@ -31,12 +31,9 @@ Deno.serve(async (req) => {
       .eq('id', entries[0].event_id).single();
     if (!event) return json({ sent: false, error: 'Event not found' });
 
-    // Tier name for the email body, when this entry came from a paid order.
-    const { data: order } = await svc.from('ticket_orders')
-      .select('tier_id, ticket_tiers(name)')
-      .eq('guestlist_entry_id', ids[0]).maybeSingle();
-    // deno-lint-ignore no-explicit-any
-    const tierName = (order as any)?.ticket_tiers?.name ?? null;
+    // Ticket type for the email body ("Early Bird · Entrance 11:45-12:30"),
+    // when this entry came from a paid order.
+    const tierName = ticketTypeLabel(await entryTicketType(svc, ids[0]));
 
     const result = await sendTicketConfirmationEmail(
       svc, entries.length === 1 ? entries[0] : entries, event, tierName);
