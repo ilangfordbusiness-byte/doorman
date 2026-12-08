@@ -2955,13 +2955,18 @@ begin
     exception when insufficient_privilege then v_seen := 0;
     end;
     if v_seen <> 0 then raise exception 'FAIL: anon saw % row(s) of guestlist_entries_view', v_seen; end if;
+    -- The view joins orders and tiers (20261216120000), so Postgres also
+    -- refuses a write as "cannot update view": either refusal is fine, the
+    -- row count below is the check.
     begin
       update public.guestlist_entries_view set guest_name = 'changed by anon';
-    exception when insufficient_privilege then null;
+    exception when insufficient_privilege or object_not_in_prerequisite_state
+                   or feature_not_supported then null;
     end;
     begin
       delete from public.guestlist_entries_view;
-    exception when insufficient_privilege then null;
+    exception when insufficient_privilege or object_not_in_prerequisite_state
+                   or feature_not_supported then null;
     end;
     execute 'reset role';
     select count(*) into v_n from public.guestlist_entries;
