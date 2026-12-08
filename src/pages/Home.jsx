@@ -246,7 +246,10 @@ function PlanCard({ event, isHosting, friendsGoing, attendeeCount }) {
 function SuggestedCard({ suggested }) {
   const { event, fromPriceMinor } = suggested;
   const friends = suggested.friendsGoing ?? [];
-  const count = suggested.attendeeCount ?? 0;
+  // The count shows only when the host set Who's going to Count only: that is
+  // the one setting where someone without a ticket sees it on the event page.
+  // get_home_dashboard sends null otherwise; this check covers an older server.
+  const count = event.visibility === "count_only" ? (suggested.attendeeCount ?? 0) : 0;
   const meta = [time12(event.start_time), event.venue_name].filter(Boolean).join(" · ");
   const names = friendNames(friends);
   const social = names ? `${names} going` : count ? `${count} going` : "";
