@@ -175,6 +175,33 @@ export function sigEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+// A ticket's type, as passes and emails show it. Hosts put entrance times
+// and inclusions in the tier description ("Entrance 11:45-12:30").
+export type TicketType = { name: string; description: string | null };
+
+// "Early Bird · Entrance 11:45-12:30" (or just the name). Null when there is
+// no type (a guestlist entry with no paid order).
+export function ticketTypeLabel(t?: TicketType | null): string | null {
+  if (!t?.name) return null;
+  const desc = String(t.description ?? '').trim();
+  return desc ? `${t.name} · ${desc}` : t.name;
+}
+
+// The ticket type of one entry, through its own order (guestlist_entries.
+// order_id). Not via ticket_orders.guestlist_entry_id: that points at the
+// first seat of an order only, so seats 2..n of a multi-ticket order would
+// show no type. Service client; null for entries without a paid order.
+export async function entryTicketType(svc: SupabaseClient, entryId: string): Promise<TicketType | null> {
+  const { data: entry } = await svc.from('guestlist_entries')
+    .select('order_id').eq('id', entryId).maybeSingle();
+  if (!entry?.order_id) return null;
+  const { data: order } = await svc.from('ticket_orders')
+    .select('ticket_tiers(name, description)').eq('id', entry.order_id).maybeSingle();
+  // deno-lint-ignore no-explicit-any
+  const tier = (order as any)?.ticket_tiers;
+  return tier?.name ? { name: tier.name, description: tier.description ?? null } : null;
+}
+
 // deno-lint-ignore no-explicit-any
 export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?: string | null): string {
   const entries = Array.isArray(entryOrEntries) ? entryOrEntries : [entryOrEntries];

@@ -48,6 +48,7 @@ declare
   v_member uuid;
   v_biz_event uuid;
   v_json jsonb;
+  v_ts_order uuid;
 begin
   -- ---- seed users (as postgres; trigger creates profiles) ----
   insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
@@ -729,6 +730,53 @@ begin
   end if;
   execute 'reset role';
   perform pg_temp.ok('guests can read tier descriptions');
+
+  -- ---- the pass shows the ticket type: guestlist_entries_view.tier_name/_description ----
+  -- One paid order of two seats for bob. Seat 2 was transferred to a new
+  -- guest with no role on the event (dave and carol are door staff on it by
+  -- now, and staff see every seat), who cannot read bob's order under RLS but
+  -- must still see their ticket type.
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                          email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                          created_at, updated_at)
+  values ('00000000-0000-0000-0000-000000000000',
+          'eeeeeeee-0000-0000-0000-000000000001', 'authenticated', 'authenticated',
+          'seat2@test.dev', '', now(), '{}',
+          json_build_object('full_name', 'Seat Two')::jsonb, now(), now());
+  update public.ticket_tiers set description = 'Entrance 11:45-12:30' where id = v_id;
+  insert into public.ticket_orders (event_id, tier_id, guest_user_id, guest_email, quantity,
+                                    unit_price_minor, paid_minor, status)
+    values (v_event, v_id, bob, 'bob@test.dev', 2, 500, 1000, 'paid') returning id into v_ts_order;
+  insert into public.guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, order_id)
+    values (v_event, bob, 'bob@test.dev', 'TT seat 1', 'approved', v_ts_order),
+           (v_event, 'eeeeeeee-0000-0000-0000-000000000001', 'seat2@test.dev', 'TT seat 2', 'approved', v_ts_order);
+  select name into v_text from public.ticket_tiers where id = v_id;
+  perform pg_temp.impersonate(bob, 'bob@test.dev');
+  if (select tier_name from public.guestlist_entries_view where guest_name = 'TT seat 1') is distinct from v_text
+     or (select tier_description from public.guestlist_entries_view where guest_name = 'TT seat 1')
+        is distinct from 'Entrance 11:45-12:30' then
+    raise exception 'FAIL: the buyer''s pass has no ticket type' using errcode = 'assert_failure';
+  end if;
+  if exists (select 1 from public.guestlist_entries_view
+             where order_id is null and (tier_name is not null or tier_description is not null)) then
+    raise exception 'FAIL: an entry with no order shows a ticket type' using errcode = 'assert_failure';
+  end if;
+  perform pg_temp.impersonate('eeeeeeee-0000-0000-0000-000000000001', 'seat2@test.dev');
+  if exists (select 1 from public.ticket_orders where id = v_ts_order) then
+    raise exception 'FAIL: test premise: the seat 2 guest can read bob''s order' using errcode = 'assert_failure';
+  end if;
+  if (select tier_description from public.guestlist_entries_view where guest_name = 'TT seat 2')
+     is distinct from 'Entrance 11:45-12:30' then
+    raise exception 'FAIL: a transferred seat''s pass has no ticket type' using errcode = 'assert_failure';
+  end if;
+  if exists (select 1 from public.guestlist_entries_view where guest_name = 'TT seat 1') then
+    raise exception 'FAIL: the seat 2 guest sees bob''s seat through the view' using errcode = 'assert_failure';
+  end if;
+  execute 'reset role';
+  delete from public.guestlist_entries where order_id = v_ts_order;
+  delete from public.ticket_orders where id = v_ts_order;
+  delete from auth.users where id = 'eeeeeeee-0000-0000-0000-000000000001';
+  perform pg_temp.ok('the pass view shows the ticket type and description, also on a transferred seat');
 
   -- ---- scheduled tier releases: no seat can be held before release_at ----
   insert into public.ticket_tiers (event_id, name, price_minor, quantity, release_at)
@@ -2907,13 +2955,18 @@ begin
     exception when insufficient_privilege then v_seen := 0;
     end;
     if v_seen <> 0 then raise exception 'FAIL: anon saw % row(s) of guestlist_entries_view', v_seen; end if;
+    -- The view joins orders and tiers (20261216120000), so Postgres also
+    -- refuses a write as "cannot update view": either refusal is fine, the
+    -- row count below is the check.
     begin
       update public.guestlist_entries_view set guest_name = 'changed by anon';
-    exception when insufficient_privilege then null;
+    exception when insufficient_privilege or object_not_in_prerequisite_state
+                   or feature_not_supported then null;
     end;
     begin
       delete from public.guestlist_entries_view;
-    exception when insufficient_privilege then null;
+    exception when insufficient_privilege or object_not_in_prerequisite_state
+                   or feature_not_supported then null;
     end;
     execute 'reset role';
     select count(*) into v_n from public.guestlist_entries;
