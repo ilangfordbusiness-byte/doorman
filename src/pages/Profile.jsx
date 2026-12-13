@@ -21,6 +21,7 @@ import CoHostInvitesSection from "../components/CoHostInvitesSection";
 import BusinessMemberInvitesSection from "../components/BusinessMemberInvitesSection";
 import DoorListInvitesSection from "../components/DoorListInvitesSection";
 import ProfileBadge from "../components/ProfileBadge";
+import PushStatusLine from "../components/PushStatusLine";
 import { canUseDoorLists } from "@/lib/featureAccess";
 import PhoneInput from "@/components/PhoneInput";
 import { normalizePhone, formatPhoneDisplay } from "@/lib/phone";
@@ -638,6 +639,7 @@ export default function Profile() {
         <button onClick={handleVersionTap} className="text-[10px] text-muted-foreground/30 select-none">
           v1.0.0
         </button>
+        <PushStatusLine />
       </div>
 
       {showDeleteConfirm && (

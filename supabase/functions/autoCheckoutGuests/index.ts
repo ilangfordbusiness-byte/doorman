@@ -18,12 +18,16 @@ Deno.serve(async (req) => {
     // Each event is judged on its own clock. The date filter is loose (a zone
     // east of UTC can already be on "tomorrow"); the per-event check is exact.
     const utcTomorrow = new Date(now.getTime() + 86_400_000).toISOString().split('T')[0];
-    const { data: events } = await svc.from('events').select('*')
+    // Every published event up to tomorrow, past ones included, so this list
+    // only grows: read it in pages.
+    // deno-lint-ignore no-explicit-any
+    const events = await selectAll<any>((from, to) => svc.from('events').select('*')
       .eq('status', 'published')
       .not('end_time', 'is', null)
-      .lte('date', utcTomorrow);
+      .lte('date', utcTomorrow)
+      .order('id').range(from, to));
 
-    const activeEvents = (events ?? []).filter((ev) => {
+    const activeEvents = events.filter((ev) => {
       if (!ev.end_time || !ev.start_time) return false;
       const tz = eventZone(ev);
       const today = localDate(tz, now);

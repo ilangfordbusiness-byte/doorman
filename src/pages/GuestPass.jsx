@@ -411,6 +411,16 @@ export default function GuestPass() {
             )}
             <h2 className="font-heading font-bold text-xl text-foreground">{event.title}</h2>
             <p className="text-sm text-muted-foreground mt-1">{event.host_name}</p>
+            {/* Ticket type, with the host's description: often the entrance
+                time ("Entrance 11:45-12:30"), which the door needs to see. */}
+            {entry.tier_name && (
+              <div className="mt-3 inline-flex flex-col items-center rounded-2xl bg-background/60 border border-border/60 px-4 py-2 max-w-full">
+                <span className="text-[11px] uppercase tracking-wider text-muted-foreground">{entry.tier_name}</span>
+                {entry.tier_description && (
+                  <span className="text-sm font-semibold text-foreground mt-0.5 break-words" data-testid="pass-ticket-info">{entry.tier_description}</span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* QR Section */}

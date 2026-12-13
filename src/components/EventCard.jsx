@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { COVERS } from "./CoverPicker";
+import PosterFill from "./PosterFill";
 
 function getCoverStyle(cover_image) {
   if (cover_image?.startsWith("__cover__")) {
@@ -25,7 +26,7 @@ export default function EventCard({ event, variant = "default" }) {
           <div className="h-px w-full bg-gradient-to-r from-transparent via-primary/50 to-transparent group-hover:via-primary transition-all" />
         )}
 
-        <div className="relative aspect-square overflow-hidden">{
+        <div className="relative aspect-[4/5] overflow-hidden">{
           (() => {
             const coverStyle = getCoverStyle(event.cover_image);
             return coverStyle ? (
@@ -33,7 +34,7 @@ export default function EventCard({ event, variant = "default" }) {
                 <div className="absolute inset-0 opacity-[0.05]" style={{ backgroundImage: "repeating-linear-gradient(0deg, rgba(255,255,255,1) 0px, rgba(255,255,255,1) 1px, transparent 1px, transparent 3px)" }} />
               </div>
             ) : event.cover_image && !event.cover_image.startsWith("__cover__") ? (
-              <img src={event.cover_image} alt={event.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+              <PosterFill src={event.cover_image} alt={event.title} className="group-hover:scale-105 transition-transform duration-500" />
             ) : (
               <div className="w-full h-full bg-gradient-to-br from-primary/20 via-card to-accent/10" />
             );

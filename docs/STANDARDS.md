@@ -72,6 +72,27 @@ with it.
   `host_notes`, `stripe_account_id`, `meta_capi_token` (write-only: managers set
   it, never read it back), promoter counters (write). Access goes
   through validating RPCs (`get_event_private`, `my_qr_payload`, …).
+- **The platform fee is admin-only to write.** The default (`app_config.fee_*`)
+  and an event's override (`events.fee_percent`, `events.fee_fixed_minor`) are
+  readable by everyone who can read the row and have **no client write grant**.
+  The `adminEvents` edge function (service role, admin check, audit log) is the
+  only writer; the `events_guard_fee` trigger keeps the columns unchanged for
+  client roles even if a grant is added by mistake. Never grant insert or
+  update on these columns to `authenticated`.
+- **An address is owned by whoever proves it.** A password (or any profile
+  detail) sent with an email sign-up is not trusted until the address is
+  confirmed by the same browser that sent it; the triggers on `auth.users`
+  remove it otherwise. `signup_claims` holds that state and no client role can
+  read or write it.
+- **`event_door_links` is service-role only** (no grants, no policies): its
+  `token` is the whole permission to scan an event's tickets. Only the
+  `doorLinks` and `validateQR` edge functions read it. The token travels in
+  the URL fragment (`/scan#<token>`), a POST body and the `x-door-link` header
+  only: never in a path or a query string, which servers log.
+- **Requests that are authorized by a token and not by a session are rate
+  limited in the database** (`door_link_rate_gate`, `door_rate_counters`): an
+  edge function isolate does not live long enough to count. A counter that
+  fails must let the request go on to the real check, never replace it.
 - Because of column grants, **`select('*')` fails on protected tables** — use
   explicit column lists (the compat layer's entity definitions already do).
 - Edge functions that are invoked by machines (webhooks, cron) authenticate via
@@ -79,15 +100,27 @@ with it.
   (`verify_jwt = false` in `supabase/config.toml`).
 - New tables in a migration get **no privileges by default** — grants must be
   explicit (see the baseline grants section of the RLS migration), including
-  `service_role`.
+  `service_role`. Do not rely on that default for `anon`: it changes with the
+  Supabase CLI and platform version. Start a new table's migration with
+  `revoke all on <table> from anon, authenticated`, then grant.
 
 ## Data conventions
 
 - **Money is integer minor units** (`*_minor`, pence): £20.50 = `2050`.
   Convert to display units only at the edges (compat layer / email templates).
+- **The platform fee is data, not a constant.** Percent is a percentage number
+  (`2.4` = 2.4%), the fixed part is minor units. Get the fee for an event from
+  `loadEventFee` (edge functions) or `useEventFee` / `effectiveFee` (web app);
+  never hard-code it. An order stores its fee (`platform_fee_minor`); read that,
+  never recompute it.
 - **People who may not have accounts yet** are referenced by `citext` email
   columns next to nullable `*_user_id` uuids; the `on_auth_user_created` trigger
-  back-links them at signup.
+  back-links them at signup. A phone match never links a door-staff row to an
+  account and never gives staff access: a profile phone is not verified
+  (`20261210120000_staff_no_phone_linking.sql`). Known and accepted for now:
+  unclaimed guest entries added by phone are still linked by phone
+  (`link_rows_by_phone`) until phone numbers are verified. Do not add new
+  phone matches.
 - Legacy field names from the original app live **only** in `src/api/data.js`
   mappers — the database schema uses the new names, pages use the old ones. New features
   should use one name end-to-end and skip the mapping.

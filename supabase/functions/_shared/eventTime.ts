@@ -105,3 +105,15 @@ export function timeZoneSuffix(event: any): string {
     return '';
   }
 }
+
+// The instant the event ends, on its own clock. An end time at or before the
+// start time is a finish after midnight, so it is on the next day. An event
+// with no end time ends at the end of its day (midnight after `date`).
+export function eventEndUtc(event: any): Date {
+  const tz = eventZone(event);
+  const nextDay = new Date(Date.parse(`${event.date}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  if (typeof event?.end_time !== 'string' || !event.end_time) return zonedToUtc(nextDay, '00:00', tz);
+  const start = hhmm(event.start_time, '00:00');
+  const end = hhmm(event.end_time, '23:59');
+  return zonedToUtc(end <= start ? nextDay : event.date, end, tz);
+}

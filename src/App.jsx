@@ -15,6 +15,8 @@ import Layout from './components/Layout';
 import ImpersonationBanner from './components/ImpersonationBanner';
 import GetAppBanner from './components/GetAppBanner';
 import { stashRefFromUrl } from '@/lib/promoterRef';
+import { usePasswordRequired } from '@/hooks/usePasswordRequired';
+import ChoosePassword from '@/components/ChoosePassword';
 
 // Capture a promoter ?ref= before the auth gate decides what to render, so
 // attribution survives sign-up flows that never mount EventDetails.
@@ -58,6 +60,7 @@ const NativeReturn = lazy(() => import('./pages/NativeReturn'));
 const DoorLists = lazy(() => import('./pages/DoorLists'));
 const DoorListCheckIn = lazy(() => import('./pages/DoorListCheckIn'));
 const ShortLink = lazy(() => import('./pages/ShortLink'));
+const DoorLinkScanner = lazy(() => import('./pages/DoorLinkScanner'));
 
 const PageLoader = () => (
   <div className="fixed inset-0 flex items-center justify-center bg-background">
@@ -75,7 +78,8 @@ const PageLoader = () => (
 );
 
 const AuthenticatedApp = () => {
-  const { isLoadingAuth, isLoadingPublicSettings, authError } = useAuth();
+  const { isLoadingAuth, isLoadingPublicSettings, authError, isAuthenticated } = useAuth();
+  const passwordGate = usePasswordRequired(isAuthenticated);
   // Router location (not window.location) so deep links that navigate a
   // running iOS app to a public page re-render this gate.
   const { pathname } = useLocation();
@@ -96,12 +100,18 @@ const AuthenticatedApp = () => {
     return <Suspense fallback={<PageLoader />}><Terms /></Suspense>;
   }
   // Auth email links land here with a token hash; there is no session yet.
-  if (pathname === '/auth/confirm') {
+  if (pathname === '/auth/confirm' || pathname === '/confirm-email') {
     return <Suspense fallback={<PageLoader />}><AuthConfirm /></Suspense>;
   }
   // The "Unsubscribe" link in every email lands here; the link carries its own token.
   if (pathname === '/unsubscribe') {
     return <Suspense fallback={<PageLoader />}><Unsubscribe /></Suspense>;
+  }
+  // A door scanner link (/scan#token) opens the scanner for one event with no
+  // account. It is the same with or without a session: the link decides.
+  // "/scan/…" is a scanner link that was changed on the way: the page says so.
+  if (pathname === '/scan' || pathname.startsWith('/scan/')) {
+    return <Suspense fallback={<PageLoader />}><DoorLinkScanner /></Suspense>;
   }
   // Stripe redirects the iOS app's browser sheet here; it hands back to the app.
   if (pathname === '/native/return') {
@@ -154,6 +164,13 @@ const AuthenticatedApp = () => {
       }
       return <Suspense fallback={<PageLoader />}><Login /></Suspense>;
     }
+  }
+
+  // The email was confirmed away from where the sign-up started, so the
+  // account has no password yet: ask for one before anything else. The reset
+  // page sets a password too, so it stays reachable.
+  if (passwordGate.required && pathname !== '/reset-password') {
+    return <ChoosePassword reason="signed-in" onDone={passwordGate.done} />;
   }
 
   // Render the main app

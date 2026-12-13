@@ -21,4 +21,27 @@ export function setStoredPushToken(token) {
 
 export function clearStoredPushToken() {
   setStoredPushToken(null);
+  // The row is gone (sign-out), so the last "registered" status is no longer true.
+  setPushStatus(null);
+}
+
+// The last step of push registration on this phone ({ state, detail, token,
+// at, appVersion }, see src/lib/pushRegistrar.js). Only for the status line on
+// the Profile page: it shows why a phone has no push_devices row.
+const STATUS_KEY = "dm_push_status";
+
+export function setPushStatus(status) {
+  try {
+    if (status) localStorage.setItem(STATUS_KEY, JSON.stringify(status));
+    else localStorage.removeItem(STATUS_KEY);
+  } catch { /* storage unavailable */ }
+}
+
+export function getPushStatus() {
+  try {
+    const raw = localStorage.getItem(STATUS_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }

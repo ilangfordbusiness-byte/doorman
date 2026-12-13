@@ -13,7 +13,7 @@ import { corsHeaders, getVerifiedCaller, json, preflight, serviceClient } from '
 import { ownsEntry } from '../_shared/owner.ts';
 import { eventZone, zonedToUtc } from '../_shared/eventTime.ts';
 import { base64ToBytes, buildPkpass, type PassSigningConfig, passSigningConfigFromEnv } from '../_shared/pkpass.ts';
-import { buildQrPayload, sigEqual } from '../_shared/tickets.ts';
+import { buildQrPayload, entryTicketType, sigEqual } from '../_shared/tickets.ts';
 import { PASS_IMAGES } from './assets.ts';
 
 // DoorMan brand: email background #0a0a12, primary hsl(270 90% 65%).
@@ -209,10 +209,10 @@ async function passResponse(
     hostName = host?.full_name || '';
   }
 
-  const { data: order } = await svc.from('ticket_orders')
-    .select('ticket_tiers(name)').eq('guestlist_entry_id', entry.id).maybeSingle();
-  // deno-lint-ignore no-explicit-any
-  const tierName: string | null = (order as any)?.ticket_tiers?.name ?? null;
+  // Ticket type and its description (where hosts put entrance times).
+  const ticketType = await entryTicketType(svc, entry.id);
+  const tierName: string | null = ticketType?.name ?? null;
+  const tierInfo = String(ticketType?.description ?? '').trim();
 
   const tz = eventZone(event);
   const start = hhmm(event.start_time, '00:00');
@@ -230,11 +230,16 @@ async function passResponse(
   const venueName: string = loc?.venue_name || '';
   const address: string = loc?.address || '';
 
+  // A short ticket description ("Entrance 11:45-12:30") goes on the front,
+  // after the ticket; a long one would be cut off there, so it is only on the
+  // back ("Your ticket").
   const auxiliaryFields = [
     { key: 'guest', label: 'GUEST', value: guestLabel },
     ...(tierName ? [{ key: 'tier', label: 'TICKET', value: tierName }] : []),
+    ...(tierInfo && tierInfo.length <= 32 ? [{ key: 'tierInfo', label: 'ENTRY', value: tierInfo }] : []),
   ];
   const backFields = [
+    ...(tierInfo ? [{ key: 'tierInfoBack', label: 'Your ticket', value: `${tierName ?? 'Ticket'}\n${tierInfo}` }] : []),
     ...(hostName ? [{ key: 'host', label: 'Hosted by', value: hostName }] : []),
     ...(venueName || address
       ? [{ key: 'address', label: 'Venue', value: [venueName, address].filter(Boolean).join('\n') }]

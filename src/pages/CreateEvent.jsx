@@ -15,8 +15,9 @@ import { useStripeStatus } from "@/hooks/useStripeStatus";
 import TierPriceWarning from "@/components/TierPriceWarning";
 import { useBusinessStripeStatus } from "@/hooks/useBusinessStripeStatus";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
-import { EVENT_CURRENCIES, currencySymbol, defaultCurrencyForUser, feeLabel } from "@/lib/money";
-import { tierPriceProblem } from "@/lib/fees";
+import { EVENT_CURRENCIES, currencySymbol, defaultCurrencyForUser } from "@/lib/money";
+import { feeLabel, tierPriceProblem } from "@/lib/fees";
+import { useEventFee } from "@/hooks/useEventFee";
 import TimeZoneSelect from "@/components/TimeZoneSelect";
 import { browserZone } from "@/lib/eventTime";
 import { COVERS } from "@/components/CoverPicker";
@@ -120,7 +121,10 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
   const [tiers, setTiers] = useState([]);
   const [newTier, setNewTier] = useState({ name: "", description: "", price: "", quantity: "", release_at: "", door_only: false });
 
-  const newTierTooLow = !!tierPriceProblem(newTier.price, form.fee_mode, form.currency);
+  // A new event always starts on the default platform fee (only an admin can
+  // give an event its own, afterwards).
+  const { fee } = useEventFee({ currency: form.currency });
+  const newTierTooLow =!!tierPriceProblem(newTier.price, form.fee_mode, form.currency, fee);
 
   function addTier() {
     if (!newTier.name || newTier.price === "" || newTier.quantity === "" || newTierTooLow) return;
@@ -154,7 +158,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
 
     // The host can change fee mode or currency after adding a tier. Tier saves
     // below ignore errors, so a rejected tier would vanish without a word.
-    if (form.is_paid && tiers.some((t) => tierPriceProblem(t.price, form.fee_mode, form.currency))) {
+    if (form.is_paid && tiers.some((t) => tierPriceProblem(t.price, form.fee_mode, form.currency, fee))) {
       // A toast, because the page's error banner is off-screen from these buttons.
       toast({ title: "A ticket tier is below the minimum price", description: "Change its price or remove it before continuing.", variant: "destructive" });
       return;
@@ -471,7 +475,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
                       {t.quantity} tickets · {t.release_at ? `on sale ${formatReleaseAt(t.release_at)}` : "on sale when published"}
                     </p>
                     {t.description && <p className="text-xs text-muted-foreground whitespace-pre-line break-words mt-0.5">{t.description}</p>}
-                    <TierPriceWarning price={t.price} currency={form.currency} feeMode={form.fee_mode} className="mt-2" />
+                    <TierPriceWarning price={t.price} currency={form.currency} feeMode={form.fee_mode} fee={fee} className="mt-2" />
                   </div>
                   <p className="font-heading font-bold text-[17px]">{sym}{Number(t.price).toFixed(Number.isInteger(Number(t.price)) ? 0 : 2)}</p>
                   <button type="button" onClick={() => removeTier(i)} aria-label={`Remove ${t.name}`}
@@ -491,7 +495,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
                     <Input type="number" placeholder="How many" value={newTier.quantity}
                       onChange={(e) => setNewTier((s) => ({ ...s, quantity: e.target.value }))} className="h-11 rounded-xl bg-background/60" />
                   </div>
-                  <TierPriceWarning price={newTier.price} currency={form.currency} feeMode={form.fee_mode} />
+                  <TierPriceWarning price={newTier.price} currency={form.currency} feeMode={form.fee_mode} fee={fee} />
                   <Textarea placeholder="Description (optional), e.g. Includes a welcome drink" value={newTier.description}
                     onChange={(e) => setNewTier((s) => ({ ...s, description: e.target.value }))} maxLength={280} rows={2}
                     className="rounded-xl bg-background/60 resize-none" />
@@ -526,7 +530,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
             <div className="flex items-center justify-between gap-3 px-1">
               <div className="min-w-0">
                 <p className="text-[13px] font-medium">Booking fee</p>
-                <p className="text-[11px] text-muted-foreground">{feeLabel(form.currency)}</p>
+                <p className="text-[11px] text-muted-foreground">{feeLabel(form.currency, fee)}</p>
               </div>
               <Segmented compact value={form.fee_mode} onChange={(v) => updateForm("fee_mode", v)}
                 options={[{ v: "pass_on", l: "Guests pay" }, { v: "absorb", l: "You pay" }]} />

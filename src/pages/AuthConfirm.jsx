@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 import { api } from "@/api/data";
 import { toAppPath } from "@/lib/appUrl";
 import { Button } from "@/components/ui/button";
+import ChoosePassword from "@/components/ChoosePassword";
 
 // Landing page for auth email links (sign-up confirmation, password reset,
 // email change). The email carries ?type=…&token_hash=…[&next=…]; verifying the
@@ -11,6 +12,12 @@ import { Button } from "@/components/ui/button";
 // keeps these emails out of junk, and a page with a real request means link
 // scanners that pre-fetch URLs cannot burn the one-time token before the user
 // gets to it.
+//
+// Sign-up confirmations arrive on /confirm-email, a path the iOS app does not
+// claim, so they always run this (current) code; /auth/confirm still accepts
+// them for emails sent earlier. A sign-up confirmed away from where it was
+// started ends on the "choose your password" screen: the server has already
+// removed the password that was typed at sign-up (see lib/signupBinding.js).
 const TYPES = new Set(["signup", "recovery", "email_change", "magiclink", "invite", "email"]);
 
 // `next` is the page the user signed up from (Supabase URL-encodes
@@ -32,6 +39,8 @@ function safeNext(next) {
 
 export default function AuthConfirm() {
   const [error, setError] = useState("");
+  // { reason, dest } while the confirmed account still has to choose a password.
+  const [choose, setChoose] = useState(null);
   // Read from the router, not window.location, so a deep link that arrives
   // while the app is already running still triggers the verification.
   const { search } = useLocation();
@@ -42,9 +51,23 @@ export default function AuthConfirm() {
       setError("This link is missing its code. Open the email again and use the button in it.");
       return;
     }
-    api.auth.verifyEmailToken(tokenHash, type)
-      .then(() => {
+    const verifyOther = async () => {
+      // A new address is attached only to the account that asked for it, and
+      // only from a browser that is signed in to that account.
+      if (type === "email_change" && !(await api.auth.emailChangeIsMine(tokenHash))) {
+        throw new Error("To confirm a new email address, first sign in to the DoorMan account that asked for the change, then open this link again. If you did not ask for this, ignore the email: nothing changes.");
+      }
+      await api.auth.verifyEmailToken(tokenHash, type);
+      return { passwordRequired: false, startedHere: false };
+    };
+    const verify = type === "signup" ? api.auth.confirmSignup(tokenHash) : verifyOther();
+    verify
+      .then(({ passwordRequired, startedHere }) => {
         const dest = type === "recovery" ? "/reset-password" : safeNext(next);
+        if (passwordRequired) {
+          setChoose({ reason: startedHere ? "started-before" : "other-device", dest });
+          return;
+        }
         window.location.replace(dest);
       })
       .catch((e) => {
@@ -54,6 +77,10 @@ export default function AuthConfirm() {
           : msg || "Could not confirm this link.");
       });
   }, [search]);
+
+  if (choose) {
+    return <ChoosePassword reason={choose.reason} onDone={() => window.location.replace(choose.dest)} />;
+  }
 
   return (
     <div className="fixed inset-0 overflow-y-auto bg-background screen-scroll">

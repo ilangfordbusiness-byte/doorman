@@ -3,7 +3,7 @@ import { useState, useEffect } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { api } from "@/api/data";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
-import { ArrowLeft, Shield, Ban, Search, Trash2, EyeOff, XCircle, Pencil, Eye } from "lucide-react";
+import { ArrowLeft, Shield, Ban, Search, Trash2, EyeOff, XCircle, Pencil, Eye, Percent } from "lucide-react";
 import { startImpersonation } from "@/lib/impersonation";
 import { Button } from "@/components/ui/button";
 import HomeButton from "@/components/HomeButton";
@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import UserAvatar from "@/components/UserAvatar";
+import { CustomFeeList, EventFeeDialog, EventFeeLine, PlatformFeeCard } from "@/components/admin/AdminFees";
 import moment from "moment";
 
 // Super-admins may "Act as" another user. UI gate only — the adminUsers edge
@@ -276,12 +277,34 @@ function EditUserDialog({ user, onClose, onSaved }) {
 
 // --- Events ---------------------------------------------------------------
 
+// Two views: the list of events, and the platform fee (the default, plus the
+// events that have a fee of their own). A sixth top tab does not fit a phone.
+const EVENT_VIEWS = [{ id: "list", label: "All events" }, { id: "fees", label: "Platform fee" }];
+
 function Events() {
+  const [view, setView] = useState("list");
+  return (
+    <div className="space-y-3">
+      <div className="flex gap-2">
+        {EVENT_VIEWS.map((v) => (
+          <Button key={v.id} size="sm" variant={view === v.id ? "default" : "secondary"} className="rounded-lg h-8"
+            data-view={v.id} onClick={() => setView(v.id)}>
+            {v.label}
+          </Button>
+        ))}
+      </div>
+      {view === "list" ? <EventList /> : <Fees />}
+    </div>
+  );
+}
+
+function EventList() {
   const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [events, setEvents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
+  const [feeEvent, setFeeEvent] = useState(null);
 
   async function load() {
     setLoading(true);
@@ -333,12 +356,17 @@ function Events() {
                 <p className="text-xs text-muted-foreground">
                   {ev.date ? moment(ev.date).format("MMM D, YYYY") : "—"} · <span className="uppercase">{ev.status}</span>
                 </p>
+                <p className="text-xs text-muted-foreground mt-0.5"><EventFeeLine event={ev} /></p>
               </div>
               <Link to={`/event/${ev.id}`}>
                 <Button size="sm" variant="ghost" className="rounded-lg h-8">View</Button>
               </Link>
             </div>
             <div className="flex flex-wrap gap-2 mt-3">
+              <Button size="sm" variant="secondary" className="rounded-lg h-8" disabled={busy === ev.id}
+                onClick={() => setFeeEvent(ev)}>
+                <Percent className="w-3.5 h-3.5" /> Edit fee
+              </Button>
               {ev.status === "published" && (
                 <Button size="sm" variant="secondary" className="rounded-lg h-8" disabled={busy === ev.id}
                   onClick={() => act(ev.id, () => api.admin.updateEventStatus(ev.id, "unpublish"), "Event unpublished")}>
@@ -359,6 +387,24 @@ function Events() {
           </div>
         ))
       )}
+
+      {feeEvent && (
+        <EventFeeDialog event={feeEvent} onClose={() => setFeeEvent(null)}
+          onSaved={async () => { setFeeEvent(null); await load(); }} />
+      )}
+    </div>
+  );
+}
+
+// --- Fees -----------------------------------------------------------------
+
+// The platform fee: the default for every event, and the list of events that
+// have their own. One event's fee is edited from this list or the Events tab.
+function Fees() {
+  return (
+    <div className="space-y-4">
+      <PlatformFeeCard />
+      <CustomFeeList />
     </div>
   );
 }

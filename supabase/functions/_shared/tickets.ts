@@ -2,15 +2,15 @@
 // All amounts are integer minor units end to end (the schema stores minor units,
 // so the old toMinor/toMajor conversions on stored values are gone).
 import { SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import { appOrigin, emailFooter, escapeHtml, formatEventDateLong, formatTimeRange, sendEmail } from './email.ts';
+import {
+  appOrigin, DETAIL_LABELS, detailRows, emailCard, emailFooter, escapeHtml, formatEventDateLong,
+  formatTimeRange, sendEmail,
+} from './email.ts';
 
-// Platform cut per ticket sold: a fixed part + 2.4% of the (post-discount)
-// ticket price. The fixed part is per currency, in that currency's minor
-// units: 45p / 45c / 45¢, and 2.00 AED (0.45 AED would be about 9p).
-// Mirrored in src/lib/fees.js; change both together.
-export const PLATFORM_FEE_FIXED_MINOR: Record<string, number> = { gbp: 45, eur: 45, usd: 45, aed: 200 };
-const PLATFORM_FEE_FIXED_FALLBACK_MINOR = 45;
-export const PLATFORM_FEE_PERCENT = 0.024; // 2.4%
+// The platform fee itself (default, per-event override, the maths) lives in
+// ./fees.ts. The functions below take the fee already resolved for the event.
+import { computeFeeMinor, type Fee } from './fees.ts';
+export { computeFeeMinor };
 
 // Lowest price a discount can bring a ticket down to, per currency.
 const MIN_PAID_MINOR: Record<string, number> = { gbp: 50, eur: 50, usd: 50, aed: 200 };
@@ -32,25 +32,24 @@ export function toMajor(minor: number): number {
   return Number(minor) / 100;
 }
 
-export function computeFeeMinor(paidMinor: number, currency: unknown): number {
-  const fixed = PLATFORM_FEE_FIXED_MINOR[currencyCode(currency)] ?? PLATFORM_FEE_FIXED_FALLBACK_MINOR;
-  return fixed + Math.round(PLATFORM_FEE_PERCENT * paidMinor);
-}
-
-// The lowest tier price that can actually be sold, per ticket: the charge must
-// meet Stripe's minimum and the platform fee must stay below the charge, or
-// Stripe rejects the application fee. 'absorb' charges the price itself;
-// 'pass_on' adds the fee on top, so its charge is price + fee. Results today:
-// absorb 48 GBP, 50 USD/EUR, 209 AED; pass_on 1 GBP, 5 USD/EUR, 1 AED. Any other fee_mode is
+// The lowest tier price that can actually be sold, per ticket, for an event
+// with this fee: the charge must meet Stripe's minimum and the platform fee
+// must stay below the charge, or Stripe rejects the application fee. 'absorb'
+// charges the price itself; 'pass_on' adds the fee on top, so its charge is
+// price + fee. With the default fee (2.4% + 45p / 45c / 45¢ / 2.00 AED):
+// absorb 47 GBP, 50 USD/EUR, 206 AED; pass_on 1 GBP, 5 USD/EUR, 1 AED. With a
+// zero fee the only limit left is Stripe's minimum. Any other fee_mode is
 // treated as absorb, the same way createTicketCheckout reads it.
-export function minTierPriceMinor(feeMode: unknown, currency: unknown): number {
+export function minTierPriceMinor(feeMode: unknown, currency: unknown, fee: Fee): number {
   const code = currencyCode(currency);
   const stripeMin = STRIPE_MIN_CHARGE_MINOR[code] ?? STRIPE_MIN_CHARGE_FALLBACK_MINOR;
-  for (let price = 1; ; price++) {
-    const fee = computeFeeMinor(price, code);
-    const charge = feeMode === 'pass_on' ? price + fee : price;
-    if (fee < charge && charge >= stripeMin) return price;
+  // The fee limits (20%, 20.00 fixed) put the answer far below this bound.
+  for (let price = 1; price <= 1_000_000; price++) {
+    const feeMinor = computeFeeMinor(price, fee);
+    const charge = feeMode === 'pass_on' ? price + feeMinor : price;
+    if (feeMinor < charge && charge >= stripeMin) return price;
   }
+  throw new Error('No sellable ticket price for this platform fee');
 }
 
 // Fits the per-ticket discounts under the floor, trimming the promo portion
@@ -60,9 +59,9 @@ export function minTierPriceMinor(feeMode: unknown, currency: unknown): number {
 // discount, so `paid` can never drop under minTierPriceMinor for a sellable tier.
 export function capDiscountsMinor(
   unitMinor: number, promoterDiscountMinor: number, promoDiscountMinor: number,
-  feeMode: unknown, currency: unknown,
+  feeMode: unknown, currency: unknown, fee: Fee,
 ) {
-  const floor = Math.max(minPaidMinor(currency), minTierPriceMinor(feeMode, currency));
+  const floor = Math.max(minPaidMinor(currency), minTierPriceMinor(feeMode, currency, fee));
   const cap = Math.max(0, unitMinor - floor);
   const promoter = Math.min(promoterDiscountMinor, cap);
   const promo = Math.min(promoDiscountMinor, cap - promoter);
@@ -176,6 +175,33 @@ export function sigEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+// A ticket's type, as passes and emails show it. Hosts put entrance times
+// and inclusions in the tier description ("Entrance 11:45-12:30").
+export type TicketType = { name: string; description: string | null };
+
+// "Early Bird · Entrance 11:45-12:30" (or just the name). Null when there is
+// no type (a guestlist entry with no paid order).
+export function ticketTypeLabel(t?: TicketType | null): string | null {
+  if (!t?.name) return null;
+  const desc = String(t.description ?? '').trim();
+  return desc ? `${t.name} · ${desc}` : t.name;
+}
+
+// The ticket type of one entry, through its own order (guestlist_entries.
+// order_id). Not via ticket_orders.guestlist_entry_id: that points at the
+// first seat of an order only, so seats 2..n of a multi-ticket order would
+// show no type. Service client; null for entries without a paid order.
+export async function entryTicketType(svc: SupabaseClient, entryId: string): Promise<TicketType | null> {
+  const { data: entry } = await svc.from('guestlist_entries')
+    .select('order_id').eq('id', entryId).maybeSingle();
+  if (!entry?.order_id) return null;
+  const { data: order } = await svc.from('ticket_orders')
+    .select('ticket_tiers(name, description)').eq('id', entry.order_id).maybeSingle();
+  // deno-lint-ignore no-explicit-any
+  const tier = (order as any)?.ticket_tiers;
+  return tier?.name ? { name: tier.name, description: tier.description ?? null } : null;
+}
+
 // deno-lint-ignore no-explicit-any
 export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?: string | null): string {
   const entries = Array.isArray(entryOrEntries) ? entryOrEntries : [entryOrEntries];
@@ -211,6 +237,14 @@ export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?:
       <p style="margin:0;font-size:11px;color:#5a5a7a;">Single-use · valid until first scan</p>
     </div>`).join('');
 
+  // The same card, helper and labels as the reminder, update and digest emails.
+  const detailsCard = emailCard('Event Details', detailRows([
+    [DETAIL_LABELS.date, dateStr],
+    [DETAIL_LABELS.time, timeRange],
+    [DETAIL_LABELS.venue, venueParts],
+    [DETAIL_LABELS.ticket, tierName],
+  ]));
+
   return `<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"></head>
@@ -221,15 +255,7 @@ export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?:
     ${guestName ? `<p style="margin:0 0 24px;text-align:center;color:#b0b0c8;">Hi ${guestName},${entries.length > 1 ? ` here are your ${entries.length} tickets` : ''}</p>` : ''}
     ${entries.length > 1 ? `<p style="margin:0 0 16px;text-align:center;font-size:12px;color:#7a7a9a;">Each QR admits one person — forward or show them separately.</p>` : ''}
     ${qrBlocks}
-    <div style="background:#15151f;border:1px solid #2a2a3a;border-radius:16px;padding:20px;margin-top:16px;">
-      <p style="margin:0 0 12px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#7a7a9a;">Event Details</p>
-      <div style="font-size:14px;color:#e8e8f0;line-height:1.7;">
-        ${dateStr ? `<div><span style="color:#7a7a9a;">Date:</span> ${escapeHtml(dateStr)}</div>` : ''}
-        ${timeRange ? `<div><span style="color:#7a7a9a;">Time:</span> ${escapeHtml(timeRange)}</div>` : ''}
-        ${venueParts ? `<div><span style="color:#7a7a9a;">Venue:</span> ${escapeHtml(venueParts)}</div>` : ''}
-        ${tierName ? `<div><span style="color:#7a7a9a;">Ticket:</span> ${escapeHtml(tierName)}</div>` : ''}
-      </div>
-    </div>
+    ${detailsCard}
     <div style="text-align:center;margin:24px 0 20px;">
       <a href="${passLink}" style="display:inline-block;background:#7c3aed;color:#ffffff;text-decoration:none;font-weight:700;font-size:15px;padding:14px 28px;border-radius:12px;">View My Ticket</a>
     </div>

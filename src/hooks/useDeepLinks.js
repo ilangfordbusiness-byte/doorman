@@ -6,6 +6,7 @@ import {
   NATIVE_AUTH_CALLBACK, NATIVE_OPEN_PREFIX,
 } from "@/lib/native";
 import { toAppPath } from "@/lib/appUrl";
+import { isRepeatDeepLink } from "@/lib/deepLinks";
 import { stashRefFromUrl } from "@/lib/promoterRef";
 import { takeLoginNextPath } from "@/lib/loginNext";
 
@@ -30,13 +31,11 @@ export function useDeepLinks() {
     if (!isNative()) return;
 
     async function handle(url, { fromLaunch = false } = {}) {
-      if (!url || url === lastHandled.current) return;
-      if (fromLaunch) {
-        try {
-          if (sessionStorage.getItem(HANDLED_KEY) === url) return;
-        } catch { /* storage unavailable */ }
-      }
-      lastHandled.current = url;
+      let storedLaunchUrl = null;
+      try { storedLaunchUrl = sessionStorage.getItem(HANDLED_KEY); } catch { /* storage unavailable */ }
+      const now = Date.now();
+      if (isRepeatDeepLink(url, { fromLaunch, last: lastHandled.current, storedLaunchUrl, now })) return;
+      lastHandled.current = { url, at: now };
       try { sessionStorage.setItem(HANDLED_KEY, url); } catch { /* storage unavailable */ }
 
       if (url.startsWith(NATIVE_AUTH_CALLBACK)) {
@@ -68,6 +67,10 @@ export function useDeepLinks() {
       }
 
       // Universal link: keep promoter attribution, then navigate in place.
+      // A long link (/event/<id>?ref=) is stashed here. A short link
+      // (/e/<event>[/<promoter>]) has no event id yet: its page, ShortLink,
+      // looks the names up and stashes the long form, so the promoter gets
+      // the same localStorage key and one counted click either way.
       stashRefFromUrl(url);
       const path = toAppPath(url);
       if (path) navigate(path);

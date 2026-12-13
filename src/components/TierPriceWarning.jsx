@@ -9,9 +9,10 @@ const REASON = {
 };
 
 // Warns the host when a tier price can't be bought at checkout, given the
-// event's fee mode and currency. Empty and 0 show nothing.
-export default function TierPriceWarning({ price, currency, feeMode, className = "" }) {
-  const problem = tierPriceProblem(price, feeMode, currency);
+// event's fee mode, currency and platform fee (`fee`, from useEventFee).
+// Empty and 0 show nothing.
+export default function TierPriceWarning({ price, currency, feeMode, fee, className = "" }) {
+  const problem = tierPriceProblem(price, feeMode, currency, fee);
   if (!problem) return null;
   return (
     <div role="alert" className={`flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-400 ${className}`}>

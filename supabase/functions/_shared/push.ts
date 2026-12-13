@@ -15,7 +15,7 @@
 // makes Apple report every token as bad), APNS_BUNDLE_ID (default
 // com.thedoorman.app), APNS_BASE (override for a local stub).
 
-import { chunk } from './db.ts';
+import { chunk, selectAll } from './db.ts';
 
 // deno-lint-ignore no-explicit-any
 type Svc = any;
@@ -213,15 +213,18 @@ export async function sendPushToUsers(svc: Svc, userIds: string[], msg: PushMess
     return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'unconfigured' };
   }
 
-  // The ids go in the URL, so look devices up 200 users at a time.
+  // The ids go in the URL, so look devices up 200 users at a time; a user can
+  // have several devices, so each lookup is paged past the 1000-row cap.
   const devices: { token: string }[] = [];
-  for (const ids of chunk(users, 200)) {
-    const { data, error } = await svc.from('push_devices').select('token, user_id').in('user_id', ids);
-    if (error) {
-      console.log('push: device lookup failed', error.message);
-      return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'lookup failed' };
+  try {
+    for (const ids of chunk(users, 200)) {
+      devices.push(...await selectAll<{ token: string }>((from, to) =>
+        svc.from('push_devices').select('token, user_id').in('user_id', ids)
+          .order('token').range(from, to)));
     }
-    devices.push(...(data ?? []));
+  } catch (e) {
+    console.log('push: device lookup failed', e instanceof Error ? e.message : String(e));
+    return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'lookup failed' };
   }
   const tokens: string[] = [...new Set<string>(devices.map((d) => String(d.token)))];
   if (!tokens.length) return { devices: 0, sent: 0, failed: 0, removed: 0, skipped: 'no devices' };

@@ -15,9 +15,10 @@ const DATETIME_INPUT = "flex w-full rounded-md border border-input bg-transparen
 
 // stripeActive: null while loading, then whether the payout account is ready —
 // tier creation is server-gated on the same rule, this is the friendly path.
+// fee: the event's platform fee, from useEventFee (its override or the default).
 // feeMode: the event's fee_mode; under 'pass_on' each tier notes the booking
 // fee that gets added to the buyer's price at checkout (browsing shows face).
-export default function TicketingPanel({ eventId, paid, currency, stripeActive = null, feeMode = "absorb" }) {
+export default function TicketingPanel({ eventId, paid, currency, stripeActive = null, feeMode = "absorb", fee }) {
   const { toast } = useToast();
   const [tiers, setTiers] = useState([]);
   const [promos, setPromos] = useState([]);
@@ -289,7 +290,7 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
               )}
               <p className="text-xs text-muted-foreground">
                 {sym}{Number(t.price).toFixed(2)}
-                {feeMode === "pass_on" && Number(t.price) > 0 && ` (+ ${sym}${bookingFee(t.price, currency).toFixed(2)} booking fee at checkout)`}
+                {feeMode === "pass_on" && Number(t.price) > 0 && bookingFee(t.price, fee) > 0 && ` (+ ${sym}${bookingFee(t.price, fee).toFixed(2)} booking fee at checkout)`}
                 {" · "}{tierRemaining(t)} left{Number(t.reserved || 0) > 0 ? ` · ${t.reserved} in checkout` : ""}
                 {t.sales_status !== "open" && <span className="text-destructive"> · Sold out</span>}
                 {scheduled && <span className="text-amber-400"> · On sale {formatReleaseAt(t.release_at)}</span>}
@@ -343,7 +344,7 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
             <Input type="number" placeholder="Price" value={newTier.price} onChange={(e) => setNewTier((s) => ({ ...s, price: e.target.value }))} className="h-10" />
             <Input type="number" placeholder="Qty" value={newTier.quantity} onChange={(e) => setNewTier((s) => ({ ...s, quantity: e.target.value }))} className="h-10" />
           </div>
-          <TierPriceWarning price={newTier.price} currency={currency} feeMode={feeMode} />
+          <TierPriceWarning price={newTier.price} currency={currency} feeMode={feeMode} fee={fee} />
           <textarea placeholder="Description (optional) — e.g. Includes a welcome drink" value={newTier.description}
             onChange={(e) => setNewTier((s) => ({ ...s, description: e.target.value }))} maxLength={280} rows={2}
             className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:text-sm resize-none" />

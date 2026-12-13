@@ -7,7 +7,7 @@
 // into one Stripe transfer per person and currency, with a £10 minimum —
 // smaller balances roll over. The platform absorbs the transfer fees.
 // Promoters without a payout-ready Stripe account simply keep accruing.
-import { hasAutomationSecret, json, serviceClient } from '../_shared/db.ts';
+import { chunk, hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import { eventEnded } from '../_shared/eventTime.ts';
 
 // Smallest commission total worth a transfer, in the row's currency:
@@ -22,13 +22,17 @@ Deno.serve(async (req) => {
     const stripeKey = Deno.env.get('STRIPE_TEST_SECRET_KEY') || Deno.env.get('STRIPE_SECRET_KEY');
     if (!stripeKey) return json({ error: 'Stripe is not configured' }, 500);
 
-    const { data: rows } = await svc.from('promoters')
+    // Read in pages: commission_owed_minor is never reset, so this list grows
+    // with every promoter who ever earned, and one request stops at 1000 rows.
+    // deno-lint-ignore no-explicit-any
+    const rows = await selectAll<any>((from, to) => svc.from('promoters')
       .select('id, user_id, email, commission_owed_minor, commission_paid_minor,' +
         ' events!inner(id, date, start_time, end_time, timezone, currency)')
-      .gt('commission_owed_minor', 0);
+      .gt('commission_owed_minor', 0)
+      .order('id').range(from, to));
     const now = new Date();
     // deno-lint-ignore no-explicit-any
-    const due = (rows ?? []).filter((r: any) =>
+    const due = rows.filter((r: any) =>
       Number(r.commission_owed_minor) > Number(r.commission_paid_minor) &&
       eventEnded(r.events, now)
     );
@@ -37,14 +41,22 @@ Deno.serve(async (req) => {
     // Resolve each promoter row to a profile (linked user first, email second).
     const emails = [...new Set(due.map((r) => r.email).filter(Boolean))];
     const ids = [...new Set(due.map((r) => r.user_id).filter(Boolean))];
-    const { data: profiles } = await svc.from('profiles')
-      .select('id, email, stripe_account_id, stripe_onboarding_status')
-      .or([
-        ids.length ? `id.in.(${ids.join(',')})` : null,
-        emails.length ? `email.in.(${emails.map((e) => `"${e}"`).join(',')})` : null,
-      ].filter(Boolean).join(','));
-    const byId = new Map((profiles ?? []).map((p) => [p.id, p]));
-    const byEmail = new Map((profiles ?? []).map((p) => [String(p.email).toLowerCase(), p]));
+    // The ids and emails go in the URL, so look profiles up 100 at a time.
+    type Payee = { id: string; email: string; stripe_account_id: string | null; stripe_onboarding_status: string };
+    const profiles: Payee[] = [];
+    const lookups = [
+      ...chunk(ids, 100).map((part) => `id.in.(${part.join(',')})`),
+      ...chunk(emails, 100).map((part) => `email.in.(${part.map((e) => `"${e}"`).join(',')})`),
+    ];
+    for (const filter of lookups) {
+      const { data, error } = await svc.from('profiles')
+        .select('id, email, stripe_account_id, stripe_onboarding_status')
+        .or(filter);
+      if (error) throw new Error(`profile lookup failed: ${error.message}`);
+      profiles.push(...(data ?? []) as Payee[]);
+    }
+    const byId = new Map(profiles.map((p) => [p.id, p]));
+    const byEmail = new Map(profiles.map((p) => [String(p.email).toLowerCase(), p]));
 
     // Group unpaid amounts by (profile, currency).
     type Group = { profile: { id: string; stripe_account_id: string | null; stripe_onboarding_status: string };
@@ -61,7 +73,7 @@ Deno.serve(async (req) => {
       const currency = String(r.events?.currency || 'gbp').toLowerCase();
       const share = Number(r.commission_owed_minor) - Number(r.commission_paid_minor);
       const key = `${profile.id}:${currency}`;
-      const g = groups.get(key) ?? { profile, currency, amount: 0, rows: [] };
+      const g: Group = groups.get(key) ?? { profile, currency, amount: 0, rows: [] };
       g.amount += share;
       g.rows.push({ id: r.id, share });
       groups.set(key, g);

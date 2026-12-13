@@ -149,12 +149,32 @@ begin
     raise exception 'FAIL: fromPriceMinor %, want 1500 (open, non-door)', r -> 'suggested' ->> 'fromPriceMinor';
   end if;
   perform pg_temp.ok('home: suggestion price ignores sold-out and door tiers');
-  if (r -> 'suggested' ->> 'attendeeCount')::int is distinct from 1
+  -- Who's going = Names (the default): no count for someone without a ticket.
+  if r -> 'suggested' -> 'attendeeCount' is distinct from 'null'::jsonb
      or jsonb_array_length(r -> 'suggested' -> 'friendsGoing') is distinct from 1
      or r -> 'suggested' -> 'friendsGoing' -> 0 ->> 'email' is distinct from 'bob@dash.dev' then
     raise exception 'FAIL: suggestion social wrong: %', r -> 'suggested';
   end if;
-  perform pg_temp.ok('home: suggestion carries attendee count and friends going');
+  perform pg_temp.ok('home: suggestion carries friends going, and no count when the event shows names');
+  execute 'reset role';
+  update public.events set visibility = 'count_only' where id = v_sug;
+  perform pg_temp.impersonate(dave, 'dave@dash.dev');
+  r := public.get_home_dashboard();
+  if (r -> 'suggested' ->> 'attendeeCount')::int is distinct from 1 then
+    raise exception 'FAIL: count_only suggestion should carry the count: %', r -> 'suggested';
+  end if;
+  execute 'reset role';
+  update public.events set visibility = 'none' where id = v_sug;
+  perform pg_temp.impersonate(dave, 'dave@dash.dev');
+  r := public.get_home_dashboard();
+  if r -> 'suggested' -> 'attendeeCount' is distinct from 'null'::jsonb then
+    raise exception 'FAIL: hidden suggestion leaked the count: %', r -> 'suggested';
+  end if;
+  execute 'reset role';
+  update public.events set visibility = 'show_names' where id = v_sug;
+  perform pg_temp.impersonate(dave, 'dave@dash.dev');
+  r := public.get_home_dashboard();
+  perform pg_temp.ok('home: suggestion count only when the event is set to Count only');
   if (r -> 'suggested' -> 'event') ? 'invite_code' or (r -> 'suggested' -> 'event') ? 'host_notes' then
     raise exception 'FAIL: protected fields in suggestion: %', r -> 'suggested';
   end if;

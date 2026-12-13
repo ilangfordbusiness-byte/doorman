@@ -1,7 +1,7 @@
 // Currency helpers shared by pages. Money is integer minor units everywhere
-// except display (see docs/STANDARDS.md); the fee maths lives in fees.js.
+// except display (see docs/STANDARDS.md); the fee maths and feeLabel live in
+// fees.js.
 import { countryFromValue } from "@/lib/phone";
-import { feeFixedMinor, FEE_PERCENT } from "@/lib/fees";
 
 // Currencies an event can be priced in, in picker order.
 export const EVENT_CURRENCIES = [
@@ -29,17 +29,6 @@ export function formatMajor(major, code) {
 // supabase/functions/_shared/tickets.ts.
 export function formatMoney(minor, code) {
   return formatMajor((Number(minor) || 0) / 100, code);
-}
-
-// The platform fee as copy: "45p + 2.4% per ticket", "45¢ + 2.4% per ticket",
-// "€0.45 + 2.4% per ticket", "AED 2.00 + 2.4% per ticket".
-export function feeLabel(code) {
-  const c = String(code || "gbp").toLowerCase();
-  const fixedMinor = feeFixedMinor(c);
-  const fixed = c === "gbp" ? `${fixedMinor}p`
-    : c === "usd" ? `${fixedMinor}¢`
-    : `${currencySymbol(c)}${(fixedMinor / 100).toFixed(2)}`;
-  return `${fixed} + ${Number((FEE_PERCENT * 100).toFixed(2))}% per ticket`;
 }
 
 const EURO_COUNTRIES = new Set([

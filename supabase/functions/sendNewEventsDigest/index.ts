@@ -2,9 +2,10 @@
 // listing the public events posted in the last 7 days. Sends nothing when no
 // events were posted. Triggered by pg_cron every Thursday; guarded by
 // AUTOMATION_SECRET. verify_jwt=false.
-import { hasAutomationSecret, json, serviceClient } from '../_shared/db.ts';
+import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
+import { uniqueRecipients } from '../_shared/emailRetry.ts';
 import {
-  appOrigin, brandedEmail, detailRows, emailCard, escapeHtml, formatEventDateLong,
+  appOrigin, brandedEmail, DETAIL_LABELS, detailRows, emailCard, escapeHtml, formatEventDateLong,
   formatTimeRange, sendBulkEmails,
 } from '../_shared/email.ts';
 
@@ -36,11 +37,16 @@ Deno.serve(async (req) => {
     if (eventsError) throw new Error(eventsError.message);
     if (!events?.length) return json({ ok: true, skipped: 'no new events' });
 
-    const { data: users, error: usersError } = await svc.from('profiles')
-      .select('email, full_name')
-      .is('banned_at', null);
-    if (usersError) throw new Error(usersError.message);
-    const recipients = (users ?? []).filter((u) => typeof u.email === 'string' && u.email.includes('@'));
+    // Every account, read in pages: one request returns at most 1000 rows and
+    // drops the rest with no error. Oldest account first (id breaks ties), so
+    // the order is stable from page to page and from one run to the next.
+    const users = await selectAll<{ email: string | null; full_name: string | null }>((from, to) =>
+      svc.from('profiles')
+        .select('email, full_name')
+        .is('banned_at', null)
+        .order('created_at', { ascending: true }).order('id', { ascending: true })
+        .range(from, to));
+    const recipients = uniqueRecipients(users) as { email: string; full_name: string | null }[];
     if (!recipients.length) return json({ ok: true, events: events.length, skipped: 'no recipients' });
 
     const bodyHtml = digestBody(events);
@@ -59,8 +65,9 @@ Deno.serve(async (req) => {
         buttons: [{ label: 'Browse all events', href: `${appOrigin()}/guest?tab=discover` }],
         footnote: 'You get this once a week, only when new events have been posted.',
       }),
-    })));
+    })), { idempotencyScope: `digest:${today}` });
 
+    console.log(`sendNewEventsDigest: events=${events.length} recipients=${recipients.length} sent=${sent} skipped=${skipped} failed=${failed}`);
     return json({ ok: true, events: events.length, recipients: recipients.length, sent, skipped, failed });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : String(error) }, 500);
@@ -79,16 +86,16 @@ function digestBody(events: EventRow[]): string {
         <a href="${url}" style="color:#ffffff;text-decoration:none;">${escapeHtml(event.title)}</a>
       </p>
       ${detailRows([
-        ['📅 Date', formatEventDateLong(event.date)],
-        ['🕐 Time', formatTimeRange(event)],
+        [DETAIL_LABELS.date, formatEventDateLong(event.date)],
+        [DETAIL_LABELS.time, formatTimeRange(event)],
         // Don't broadcast the venue/address of an event whose host chose to
         // hide the location until a guest is approved — digest recipients are
         // not approved guests.
         ...(event.hide_location_until_approved
-          ? [['📍 Location', 'Revealed once the host approves you'] as [string, unknown]]
+          ? [[DETAIL_LABELS.location, 'Revealed once the host approves you'] as [string, unknown]]
           : [
-              ['📍 Venue', event.venue_name] as [string, unknown],
-              ['🗺️ Address', event.address] as [string, unknown],
+              [DETAIL_LABELS.venue, event.venue_name] as [string, unknown],
+              [DETAIL_LABELS.address, event.address] as [string, unknown],
             ]),
       ])}
       <p style="margin:12px 0 0;"><a href="${url}" style="color:#a78bfa;font-weight:600;text-decoration:none;">View event →</a></p>`);

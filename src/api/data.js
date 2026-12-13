@@ -9,8 +9,9 @@ import { supabase, SUPABASE_URL, SUPABASE_ANON_KEY } from "./client";
 const normalizePhone = async (v) => (await import("@/lib/phone")).normalizePhone(v);
 import { appBaseUrl } from "@/lib/appUrl";
 import {
-  isNative, openInAppBrowser, onBrowserFinished, appleAuthorize, NATIVE_AUTH_CALLBACK,
+  isNative, openInAppBrowser, onBrowserFinished, appleAuthorize, NATIVE_AUTH_CALLBACK, authStorage,
 } from "@/lib/native";
+import { BINDING_FIELD, createBinding, loadBinding, clearBinding } from "@/lib/signupBinding";
 import { getStoredPushToken, setStoredPushToken, clearStoredPushToken } from "@/lib/pushToken";
 
 // ---------------------------------------------------------------------------
@@ -32,6 +33,13 @@ supabase.auth.onAuthStateChange((_event, session) => {
 });
 
 const emailToId = new Map();
+
+// Where the sign-up secret lives until the confirmation link comes back:
+// Preferences in the iOS app (the WebView's own storage can be evicted),
+// localStorage on the web.
+function bindingStorage() {
+  return isNative() ? authStorage : window.localStorage;
+}
 
 async function resolveUserId(email) {
   if (!email) return null;
@@ -100,7 +108,7 @@ const ENTITIES = {
       description, entry_notes, instagram, is_public, discoverable, capacity,
       requests_open, plus_one_allowed, status, is_paid, currency, fee_mode,
       visibility, lineup_style, live_qr, hide_location_until_approved,
-      slug, created_at, updated_at,
+      slug, fee_percent, fee_fixed_minor, created_at, updated_at,
       host:profiles!events_host_id_fkey(${PROFILE_JOIN}),
       co_host_rows:event_co_hosts(id, email, status, user_id,
         profile:profiles(full_name, avatar_url, email)),
@@ -165,6 +173,11 @@ const ENTITIES = {
         hide_location_until_approved: r.hide_location_until_approved,
         // Short link name (/e/<slug>); null when the host has not set one.
         slug: r.slug ?? null,
+        // An admin's fee override for this event; null = the platform default.
+        // Read-only here: fromApp never sends them and clients have no grant.
+        // Resolve with effectiveFee (src/lib/fees.js), never read them raw.
+        fee_percent: r.fee_percent ?? null,
+        fee_fixed_minor: r.fee_fixed_minor ?? null,
         business_id: r.business_id,
         host_id: r.host_id,
         host_email: r.host?.email ?? null,
@@ -271,7 +284,7 @@ const ENTITIES = {
         "plus_one_allowed, status, is_paid, currency, fee_mode, visibility, lineup_style, " +
         "live_qr, hide_location_until_approved, created_at, updated_at";
       const read = (c) => supabase.from("events").select(c).eq("id", eventId).maybeSingle();
-      let { data: ev, error } = await read(`${cols}, slug`);
+      let { data: ev, error } = await read(`${cols}, slug, fee_percent, fee_fixed_minor`);
       // Same guard as the entity read (see fallbackSelect below).
       if (isMissingColumn(error)) ({ data: ev, error } = await read(cols));
       if (error) throw error;
@@ -863,10 +876,13 @@ function applySort(q, sort) {
   return q.order(col, { ascending: !desc });
 }
 
-// events.slug arrives with the short-links migration. Until that migration is
-// applied the Event read falls back to the same column list without it; a new
-// event never has a slug, so inserts always read back without it.
-ENTITIES.Event.fallbackSelect = ENTITIES.Event.select.replace(/\bslug,\s*/, "");
+// events.slug arrives with the short-links migration and the two fee override
+// columns with the per-event-fees migration. Until those are applied the Event
+// read falls back to the same column list without them (no slug, and the
+// default fee). A new event never has a slug or a fee override, so inserts
+// always read back without them.
+ENTITIES.Event.fallbackSelect = ENTITIES.Event.select
+  .replace(/\bslug,\s*/, "").replace(/\bfee_percent,\s*fee_fixed_minor,\s*/, "");
 
 // ---------------------------------------------------------------------------
 // Entity factory
@@ -1258,14 +1274,19 @@ const auth = {
   // confirms their email — so it's collected on first sign-in by the gate.
   async signUp(email, password, fullName, extra = {}) {
     const phone = extra.phone ? await normalizePhone(extra.phone) : undefined;
+    const cleanEmail = String(email).trim().toLowerCase();
+    // Ties the password to this browser or app: the confirmation link keeps
+    // it only when it is opened here (see lib/signupBinding.js).
+    const binding = await createBinding(bindingStorage(), cleanEmail);
     const { data, error } = await supabase.auth.signUp({
-      email: String(email).trim().toLowerCase(),
+      email: cleanEmail,
       password,
       options: {
         data: {
           full_name: fullName,
           phone,
           instagram: extra.instagram || undefined,
+          [BINDING_FIELD]: binding || undefined,
         },
         // Return to the page the user signed up from (e.g. an event page with
         // a promoter ?ref=), not the bare homepage. Built on the public site
@@ -1304,6 +1325,50 @@ const auth = {
     const { error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type });
     throwOn(error);
   },
+  // Completes a sign-up confirmation link. The database removes the password
+  // that was typed at sign-up unless this browser shows the secret it made
+  // then, so a link opened anywhere else ends with passwordRequired = true and
+  // the page asks for a password. startedHere says whether this browser
+  // started a sign-up at all (it only changes the wording of that page).
+  async confirmSignup(tokenHash) {
+    const store = bindingStorage();
+    const binding = await loadBinding(store);
+    if (binding) {
+      // Best effort: without it the confirmation still works and still is
+      // safe; the password is just not kept.
+      await supabase.rpc("arm_signup_confirmation", {
+        p_token_hash: tokenHash, p_secret: binding.secret,
+      }).then(() => {}, () => {});
+    }
+    const { data, error } = await supabase.auth.verifyOtp({ token_hash: tokenHash, type: "signup" });
+    throwOn(error);
+    await clearBinding(store);
+    const passwordRequired = await auth.passwordRequired();
+    const confirmedEmail = String(data?.user?.email || "").toLowerCase();
+    return { passwordRequired, startedHere: !!binding && binding.email === confirmedEmail };
+  },
+  // True when this browser is signed in to the account that asked for the
+  // email change behind this link. Anything else (no session, another
+  // account, a failed check) is false, and the link is then not verified.
+  async emailChangeIsMine(tokenHash) {
+    const { data } = await supabase.auth.getSession();
+    if (!data.session) return false;
+    const { data: mine, error } = await supabase.rpc("email_change_is_mine", { p_token_hash: tokenHash });
+    return !error && mine === true;
+  },
+  // True while the signed-in account has no password of its own choosing:
+  // its email was confirmed away from where the sign-up started. Accounts
+  // that signed in with Google or Apple are never asked.
+  async passwordRequired() {
+    const { data } = await supabase.auth.getSession();
+    const user = data.session?.user;
+    if (!user) return false;
+    const providers = user.app_metadata?.providers || [];
+    if (providers.some((p) => p !== "email")) return false;
+    const { data: required, error } = await supabase.rpc("signup_password_required");
+    if (error) return false;
+    return required === true;
+  },
   async updatePassword(newPassword) {
     const { error } = await supabase.auth.updateUser({ password: newPassword });
     throwOn(error);
@@ -1312,6 +1377,10 @@ const auth = {
     // Stop this phone's pushes for the account first: the delete needs the
     // session that signOut is about to drop.
     await push.unregisterCurrent();
+    // An admin who signs out while acting as another user must not leave the
+    // "acting as" state behind: the next sign-in in this app session would
+    // show the banner, and push registration is skipped while it is set.
+    try { sessionStorage.removeItem("dm_impersonation"); } catch { /* storage unavailable */ }
     await supabase.auth.signOut();
     window.location.assign("/");
   },
@@ -1537,15 +1606,39 @@ const admin = {
     return data;
   },
   async listEvents({ search } = {}) {
-    let q = supabase
-      .from("events")
-      .select("id, title, date, status, host_id, business_id, is_paid, currency, created_at")
-      .order("created_at", { ascending: false })
-      .limit(100);
-    if (search) q = q.ilike("title", `%${search}%`);
-    const { data, error } = await q;
+    const cols = "id, title, date, status, host_id, business_id, is_paid, currency, fee_mode, created_at";
+    const run = (select) => {
+      let q = supabase.from("events").select(select)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (search) q = q.ilike("title", `%${search}%`);
+      return q;
+    };
+    let { data, error } = await run(`${cols}, fee_percent, fee_fixed_minor`);
+    // Web app live before the per-event-fees migration: list without the fee.
+    if (isMissingColumn(error)) ({ data, error } = await run(cols));
     throwOn(error);
     return data ?? [];
+  },
+  // Platform fee. Writes go through adminEvents (service role + admin check);
+  // no client has a grant on these columns. percent is a percentage number
+  // (2.4 = 2.4%), fixed parts are integer minor units. null on an event's part
+  // puts that part back on the default.
+  setDefaultFee({ percent, fixedMinor }) {
+    return invokeEdge("adminEvents", {
+      action: "set_default_fee", fee_percent: percent, fee_fixed_minor: fixedMinor,
+    });
+  },
+  async setEventFee(eventId, { percent, fixedMinor }) {
+    const { data } = await invokeEdge("adminEvents", {
+      action: "set_fee", event_id: eventId, fee_percent: percent, fee_fixed_minor: fixedMinor,
+    });
+    return data;
+  },
+  // Every event with its own fee, with tickets_sold.
+  async listCustomFeeEvents() {
+    const { data } = await invokeEdge("adminEvents", { action: "list_custom_fees" });
+    return data?.events ?? [];
   },
   updateEventStatus(eventId, action) {
     return invokeEdge("adminEvents", { action, event_id: eventId });
@@ -1840,6 +1933,27 @@ const appConfig = {
     throwOn(error);
     return data?.ios_min_version ?? null;
   },
+  // The default platform fee: { percent, fixedMinor: { gbp, eur, usd, aed } },
+  // percent as a percentage number (2.4 = 2.4%). Public read. Returns null
+  // when the database does not have the fee columns yet (web app live before
+  // the migration); callers then use FALLBACK_FEE_DEFAULTS from lib/fees.js.
+  async feeDefaults() {
+    const { data, error } = await supabase.from("app_config")
+      .select("fee_percent, fee_fixed_gbp_minor, fee_fixed_eur_minor, fee_fixed_usd_minor, fee_fixed_aed_minor")
+      .maybeSingle();
+    if (isMissingColumn(error)) return null;
+    throwOn(error);
+    if (!data) return null;
+    return {
+      percent: Number(data.fee_percent),
+      fixedMinor: {
+        gbp: Number(data.fee_fixed_gbp_minor),
+        eur: Number(data.fee_fixed_eur_minor),
+        usd: Number(data.fee_fixed_usd_minor),
+        aed: Number(data.fee_fixed_aed_minor),
+      },
+    };
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -1903,4 +2017,75 @@ const wallet = {
   },
 };
 
-export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks };
+// ---------------------------------------------------------------------------
+// Door scanner links: a link that opens the door scanner for one event with no
+// account (edge functions doorLinks and validateQR). list/create/revoke are
+// for the event's managers. info works signed out: the token is the
+// permission. Scanning with a link is doorScan.send, below.
+// ---------------------------------------------------------------------------
+const doorLinks = {
+  async list(eventId) {
+    const { data } = await invokeEdge("doorLinks", { action: "list", event_id: eventId });
+    return data.links || [];
+  },
+  async create(eventId, label) {
+    const { data } = await invokeEdge("doorLinks", { action: "create", event_id: eventId, label });
+    return data.link;
+  },
+  async revoke(id) {
+    const { data } = await invokeEdge("doorLinks", { action: "revoke", id });
+    return data.link;
+  },
+  // { state: 'ok', event_title, label, … } or { state, error } for a link that
+  // is off; { rate_limited: true, error } when the server says to slow down.
+  async info(token) {
+    const { data } = await invokeAsDoorLink("doorLinks", { body: { action: "info", token } });
+    return data;
+  },
+};
+
+// Call an edge function as a link holder. Resolves to { data } like
+// functions.invoke, also when the server refuses with a JSON body that has an
+// `error` text. Throws only when there is no such answer (no network).
+async function invokeAsDoorLink(name, options) {
+  const { data, error } = await supabase.functions.invoke(name, options);
+  if (!error) return { data };
+  let refused = null;
+  try {
+    refused = await error.context?.json?.();
+  } catch { /* no body */ }
+  if (refused && typeof refused === "object" && refused.error) {
+    return { data: { valid: false, ...refused } };
+  }
+  throw new Error(error.message);
+}
+
+// ---------------------------------------------------------------------------
+// Door scanners: one validateQR request with nothing decided here. Resolves to
+// { status, data, retryAfter } for every HTTP answer (data is the JSON body, or
+// null when there is none) and throws when no answer came back (no network,
+// aborted, a body that is not JSON). lib/scanRequest.js decides what is
+// retried and what the scanner shows. `doorLinkToken` makes it a scanner-link
+// request (x-door-link header); without it the signed-in session is used.
+// ---------------------------------------------------------------------------
+const doorScan = {
+  async send(body, { doorLinkToken = null, signal = undefined } = {}) {
+    const { data, error } = await supabase.functions.invoke("validateQR", {
+      body: body ?? {},
+      signal,
+      ...(doorLinkToken ? { headers: { "x-door-link": doorLinkToken } } : {}),
+    });
+    if (!error) return { status: 200, data: data && typeof data === "object" ? data : null, retryAfter: null };
+    // FunctionsHttpError and FunctionsRelayError carry the Response.
+    const res = error.context;
+    if (!res || typeof res.status !== "number") throw new Error(error.message);
+    let parsed = null;
+    try {
+      parsed = await res.json();
+    } catch { /* empty or not JSON */ }
+    const retryAfter = Number(res.headers?.get?.("Retry-After"));
+    return { status: res.status, data: parsed, retryAfter: Number.isFinite(retryAfter) ? retryAfter : null };
+  },
+};
+
+export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks, doorLinks, doorScan };
