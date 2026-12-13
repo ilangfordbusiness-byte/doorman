@@ -98,7 +98,7 @@ re-doing this list, so batch the fixes).
 **Links into the app**
 - ☐ Paste `https://thedoorman.app/event/<id>` into Notes and tap it: opens in DoorMan, not Safari, on the event page.
 - ☐ Same with an invite link (`/invite/<code>`) and a promoter link (`/event/<id>?ref=<code>`); after buying with the ref link the sale is attributed to the promoter.
-- ☐ Short links (`/e/<event>` and `/e/<event>/<promoter>`) are not universal links: they open in Safari, which redirects to the event page. This is expected.
+- ☐ Short links (`/e/<event>` and `/e/<event>/<promoter>`) open in DoorMan on the event page, signed in and signed out, cold start and warm start. After buying with the promoter short link the sale is attributed to the promoter, and the promoter's click count went up by one. (Apple's CDN can take up to a day to serve a changed association file; a phone reads it again when the app is installed or updated.)
 - ☐ Long-press a `thedoorman.app` link → "Open in DoorMan" is offered.
 - ☐ Kill the app, tap a link: cold-starts straight onto the right page.
 

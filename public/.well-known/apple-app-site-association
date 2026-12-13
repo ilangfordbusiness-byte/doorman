@@ -5,6 +5,7 @@
         "appIDs": ["QR6D9ZR6P2.com.thedoorman.app"],
         "components": [
           { "/": "/event/*" },
+          { "/": "/e/*" },
           { "/": "/invite/*" },
           { "/": "/pass/*" },
           { "/": "/promoter/*" },
