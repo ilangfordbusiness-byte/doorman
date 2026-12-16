@@ -164,6 +164,15 @@ module.exports = {
   				'50%': {
   					boxShadow: '0 0 0 1px hsl(270 90% 75% / 0.5), 0 10px 40px -6px hsl(270 90% 60% / 0.85)'
   				}
+  			},
+  			// Profile page: the green payouts button breathes so it is hard to miss.
+  			'pay-glow': {
+  				'0%, 100%': {
+  					boxShadow: '0 10px 28px -12px hsl(155 80% 45% / 0.9)'
+  				},
+  				'50%': {
+  					boxShadow: '0 10px 34px -8px hsl(155 80% 45% / 1)'
+  				}
   			}
   		},
   		animation: {
@@ -180,7 +189,8 @@ module.exports = {
   			'marquee-reverse': 'marquee 46s linear infinite reverse',
   			'blob': 'blob 12s ease-in-out infinite alternate',
   			'blob-reverse': 'blob 15s ease-in-out infinite alternate-reverse',
-  			'cta-glow': 'cta-glow 3s ease-in-out infinite'
+  			'cta-glow': 'cta-glow 3s ease-in-out infinite',
+  			'pay-glow': 'pay-glow 3s ease-in-out infinite'
   		}
   	}
   },

@@ -24,11 +24,11 @@ export default function PhoneInput({
   value = "",
   onChange,
   defaultCountry = DEFAULT_COUNTRY,
-  placeholder,
+  placeholder = undefined,
   className = "",
-  autoFocus,
-  onEnter,
-  id,
+  autoFocus = false,
+  onEnter = undefined,
+  id = undefined,
 }) {
   const [country, setCountry] = useState(() => countryFromValue(value) || defaultCountry);
   const [text, setText] = useState(() => formatPhoneEditText(value));

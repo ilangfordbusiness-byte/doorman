@@ -1250,6 +1250,67 @@ begin
   delete from public.event_dj_lineup where event_id = v_event and dj_user_id = alice;
   perform pg_temp.ok('DJ link preview is anon-readable only for publicly billed DJs');
 
+  -- ---- shareable profiles (20261218120000_public_profile.sql) ----
+  -- Anyone with the link (anon too) gets the name, photo, socials and the
+  -- counts; never the email or phone. Nothing for an unknown, nameless,
+  -- banned or blocked profile.
+  execute 'reset role';
+  select count(*) into v_count from public.events
+    where host_id = alice and business_id is null and status in ('published', 'completed');
+  perform pg_temp.go_anon();
+  v_json := public.get_public_profile(alice);
+  if v_json is null or v_json ->> 'name' is distinct from 'Alice Host' then
+    raise exception 'FAIL: public profile missing for anon: %', v_json;
+  end if;
+  if v_json ? 'email' or v_json ? 'phone' or v_json::text ilike '%alice@test.dev%' then
+    raise exception 'FAIL: public profile leaks contact details: %', v_json;
+  end if;
+  if (v_json ->> 'hosted')::int <> v_count then
+    raise exception 'FAIL: public profile hosted count % <> %', v_json ->> 'hosted', v_count;
+  end if;
+  if not (v_json ? 'nights_out' and v_json ? 'friends') then
+    raise exception 'FAIL: public profile is missing its counts: %', v_json;
+  end if;
+  if public.get_public_profile('99999999-9999-9999-9999-999999999999') is not null then
+    raise exception 'FAIL: public profile returned a row for an unknown id';
+  end if;
+  perform pg_temp.ok('public profile: anon gets name and counts, never email or phone');
+
+  -- a block either way round hides the profile from the other person only
+  execute 'reset role';
+  insert into public.user_blocks (blocker_id, blocked_id) values (alice, bob);
+  perform pg_temp.impersonate(bob, 'bob@test.dev');
+  if public.get_public_profile(alice) is not null then
+    raise exception 'FAIL: blocked user can open the blocker''s public profile';
+  end if;
+  perform pg_temp.impersonate(alice, 'alice@test.dev');
+  if public.get_public_profile(bob) is not null then
+    raise exception 'FAIL: blocker can open the blocked user''s public profile';
+  end if;
+  perform pg_temp.impersonate(dave, 'dave@test.dev');
+  if public.get_public_profile(alice) is null then
+    raise exception 'FAIL: a block between two others hid the public profile';
+  end if;
+  execute 'reset role';
+  delete from public.user_blocks where blocker_id = alice and blocked_id = bob;
+  perform pg_temp.ok('public profile: hidden between a blocked pair only');
+
+  -- banned and nameless profiles are not shareable
+  update public.profiles set banned_at = now() where id = carol;
+  perform pg_temp.go_anon();
+  if public.get_public_profile(carol) is not null then
+    raise exception 'FAIL: public profile of a banned account';
+  end if;
+  execute 'reset role';
+  update public.profiles set banned_at = null, full_name = '  ' where id = carol;
+  perform pg_temp.go_anon();
+  if public.get_public_profile(carol) is not null then
+    raise exception 'FAIL: public profile of an account with no name';
+  end if;
+  execute 'reset role';
+  update public.profiles set full_name = 'Carol Door' where id = carol;
+  perform pg_temp.ok('public profile: none for banned or nameless accounts');
+
   -- ---- admins can read analytics data for events they don't manage ----
   -- (20261103120000_admin_read_analytics.sql widened these SELECT policies.)
   -- Seed one manager-only row in each analytics table on alice's event, keyed

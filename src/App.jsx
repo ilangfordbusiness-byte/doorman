@@ -34,6 +34,7 @@ const InvitePage = lazy(() => import('./pages/InvitePage'));
 const Profile = lazy(() => import('./pages/Profile'));
 const PublicBusiness = lazy(() => import('./pages/PublicBusiness'));
 const DjProfile = lazy(() => import('./pages/DjProfile'));
+const PublicProfile = lazy(() => import('./pages/PublicProfile'));
 const HostHub = lazy(() => import('./pages/HostHub'));
 const GuestHub = lazy(() => import('./pages/GuestHub'));
 const StaffHub = lazy(() => import('./pages/StaffHub'));
@@ -147,17 +148,18 @@ const AuthenticatedApp = () => {
     if (authError.type === 'user_not_registered') {
       return <UserNotRegisteredError />;
     } else if (authError.type === 'auth_required') {
-      // Logged-out visitors can PREVIEW a shared event or business page and
-      // sign up only when they try to join. Only the bare event/invite/business
-      // pages open this way; every deeper or unrelated route still shows the
-      // sign-in screen.
-      if (/^\/(event|invite|b)\/[^/]+$/.test(pathname)) {
+      // Logged-out visitors can PREVIEW a shared event, business page or
+      // profile and sign up only when they try to join. Only the bare
+      // event/invite/business/profile pages open this way; every deeper or
+      // unrelated route still shows the sign-in screen.
+      if (/^\/(event|invite|b|u)\/[^/]+$/.test(pathname)) {
         return (
           <Suspense fallback={<PageLoader />}>
             <Routes>
               <Route path="/event/:id" element={<EventDetails />} />
               <Route path="/invite/:code" element={<InvitePage />} />
               <Route path="/b/:id" element={<PublicBusiness />} />
+              <Route path="/u/:id" element={<PublicProfile />} />
             </Routes>
           </Suspense>
         );
@@ -197,6 +199,7 @@ const AuthenticatedApp = () => {
         <Route path="/profile" element={<Profile />} />
         <Route path="/b/:id" element={<PublicBusiness />} />
         <Route path="/dj/:id" element={<DjProfile />} />
+        <Route path="/u/:id" element={<PublicProfile />} />
         <Route path="/business/:id/invite" element={<BusinessInvite />} />
         <Route path="/admin" element={<Admin />} />
         <Route path="/door-lists" element={<DoorLists />} />

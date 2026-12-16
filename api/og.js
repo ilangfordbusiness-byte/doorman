@@ -16,9 +16,11 @@
 //   /b/:id                          business, labelled as an event host
 //   /business/:id/invite            "Join <business> on DoorMan"
 //   /dj/:id                         DJ profile (get_dj_link_preview)
+//   /u/:id                          shared profile (get_public_profile)
 // Everything is read with the anon key, so only already-public data shows:
 // published events, valid invite codes, the business_public view, and the DJ
-// RPC (which returns null for anyone not billed on a public event). Users
+// RPC (which returns null for anyone not billed on a public event), and the
+// profile RPC (name, photo and counts; never an email or phone). Users
 // still get the full app (the real hashed asset tags are left untouched);
 // unknown, private or draft targets fall back to the generic card.
 
@@ -184,6 +186,29 @@ async function fetchPreview({ type, id, code, slug }) {
         card: "summary",
       };
     }
+    // Shared profile (/u/:id): the name, photo, city and the profile counts.
+    // Null for an unknown, nameless, banned or deleted account.
+    if (type === "profile" && id) {
+      const p = await rpc("get_public_profile", { p_id: id });
+      if (!p || !p.name) return null;
+      const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+      const nights = Number(p.nights_out) || 0;
+      const friends = Number(p.friends) || 0;
+      const hosted = Number(p.hosted) || 0;
+      const stats = [
+        count(nights, "night out", "nights out"),
+        count(friends, "friend", "friends"),
+        hosted ? count(hosted, "event hosted", "events hosted") : null,
+      ].filter(Boolean).join(" · ");
+      return {
+        title: `${p.name} on DoorMan`,
+        image: p.avatar_url,
+        description: [p.location ? `${oneLine(p.location, 60).replace(/\.$/, "")}.` : "", `${stats}.`, "Add them on DoorMan to see where they're going out."]
+          .filter(Boolean).join(" "),
+        ogType: "profile",
+        card: "summary",
+      };
+    }
   } catch {
     return null;
   }
@@ -199,6 +224,7 @@ const PATHS = {
   business: ({ id }) => `/b/${id}`,
   team: ({ id }) => `/business/${id}/invite`,
   dj: ({ id }) => `/dj/${id}`,
+  profile: ({ id }) => `/u/${id}`,
   short: ({ slug, name }) => `/e/${slug}${name ? `/${name}` : ""}`,
 };
 

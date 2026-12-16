@@ -70,7 +70,7 @@ src/
     business/        Business-account pages (create event, past events, edit)
   components/        Feature components (EventCard, GuestCard, EventChat, ...)
     ui/              shadcn/ui primitives (generated; do not hand-edit casually)
-    business/, checkout/, home/   Feature-grouped components
+    business/, checkout/, home/, profile/   Feature-grouped components
   hooks/             React hooks (useCurrentUser, useNotifications, useStripeStatus,
                      useDeepLinks for iOS URL handling, ...)
   lib/               AuthContext, fees (fee maths and feeLabel; the fee itself
@@ -158,6 +158,7 @@ dev.sh               One-command local stack
 | `/event/:id/promoters`, `/promoter/:code` | PromoterPanel, PromoterDashboard | host, promoter |
 | `/host`, `/guest`, `/staff` | HostHub, GuestHub, StaffHub | role hubs |
 | `/friends`, `/profile` | Friends, Profile | everyone |
+| `/u/:id` | PublicProfile (the profile's share link: name, photo, socials, city and counts from `get_public_profile`, never email or phone; add-friend when signed in) | everyone, no session needed |
 | `/invite/:code` | InvitePage | invitee |
 | `/pass/:id` | GuestPass (QR) | guest |
 | `/scanner` | DoormanScanner | host, co-host, staff |
@@ -234,6 +235,16 @@ mid-tone colours for secondary text in every mail app. Write templates with the
 plain DoorMan colours; do not add a `color-scheme` meta tag (Gmail then draws a
 white card around the email). Event detail rows use `detailRows` with the labels
 in `DETAIL_LABELS` (`_shared/email.ts`), so every email spells them the same.
+
+Shared profiles (`/u/<id>`, migration `20261218120000`): the profile page's
+share button links here. `get_public_profile` (security definer, granted to
+`anon`) returns only the name, photo, Instagram, Snapchat, city, join date and
+three counts: nights out (check-ins), friends (accepted, deleted accounts left
+out) and hosted (personal events, published or completed). It returns null for
+an unknown, nameless, banned or deleted account and between two people in a
+block. The profile page counts the same way, so both show the same numbers.
+Link-preview bots get the card from `api/og.js` (type `profile`). `/u/*` is not
+in the apple-app-site-association file, so the link opens in the browser.
 
 New-event push (`notifyEventLive`, migration `20261213120000`): an event "goes
 live" the first time it is on Discover, which is `status = 'published'`, and

@@ -1,11 +1,10 @@
 import { Link } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
 import {
   Compass, Plus, Heart, User, Mail, UserPlus, Crown, Building2, ArrowLeftRight, ListChecks, Check, ChevronRight, Sparkles,
 } from "lucide-react";
-import { api } from "@/api/data";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useNotifications } from "@/hooks/useNotifications";
+import { useHomeDashboard } from "@/hooks/useHomeDashboard";
 import Avatar from "@/components/Avatar";
 import { coverStyleFor } from "@/lib/eventCover";
 import { time12 } from "@/lib/eventDates";
@@ -98,12 +97,7 @@ function CoverArt({ event }) {
 export default function Home() {
   const { data: me } = useCurrentUser();
   const { data: notifs } = useNotifications();
-  const { data, isLoading } = useQuery({
-    queryKey: ["home"],
-    queryFn: async () => (await api.functions.invoke("getHomeDashboard")).data,
-    enabled: !!me,
-    staleTime: 60 * 1000,
-  });
+  const { data, isLoading } = useHomeDashboard();
 
   const user = /** @type {any} */ (me ?? data?.user ?? null);
   const event = data?.event ?? null;
