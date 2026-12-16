@@ -140,6 +140,30 @@ module.exports = {
   					opacity: '1',
   					transform: 'scale(1.08)'
   				}
+  			},
+  			// Sign-in screen: the poster wall scrolls sideways (its content is
+  			// doubled, so -50% loops seamlessly), the glows drift, and the main
+  			// button breathes.
+  			'marquee': {
+  				from: {
+  					transform: 'translateX(0)'
+  				},
+  				to: {
+  					transform: 'translateX(-50%)'
+  				}
+  			},
+  			'blob': {
+  				to: {
+  					transform: 'translate(60px, 40px) scale(1.15)'
+  				}
+  			},
+  			'cta-glow': {
+  				'0%, 100%': {
+  					boxShadow: '0 0 0 1px hsl(270 90% 75% / 0.3), 0 10px 30px -8px hsl(270 90% 60% / 0.7)'
+  				},
+  				'50%': {
+  					boxShadow: '0 0 0 1px hsl(270 90% 75% / 0.5), 0 10px 40px -6px hsl(270 90% 60% / 0.85)'
+  				}
   			}
   		},
   		animation: {
@@ -151,7 +175,12 @@ module.exports = {
   			'float': 'float 3.4s ease-in-out infinite',
   			'drift': 'drift 18s ease-in-out infinite',
   			'logo-sway': 'logo-sway 4s ease-in-out infinite',
-  			'glow-pulse': 'glow-pulse 2.8s ease-in-out infinite'
+  			'glow-pulse': 'glow-pulse 2.8s ease-in-out infinite',
+  			'marquee': 'marquee 38s linear infinite',
+  			'marquee-reverse': 'marquee 46s linear infinite reverse',
+  			'blob': 'blob 12s ease-in-out infinite alternate',
+  			'blob-reverse': 'blob 15s ease-in-out infinite alternate-reverse',
+  			'cta-glow': 'cta-glow 3s ease-in-out infinite'
   		}
   	}
   },
