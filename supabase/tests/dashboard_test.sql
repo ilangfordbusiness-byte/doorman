@@ -366,3 +366,231 @@ begin
   raise notice '';
   raise notice 'ALL % CHECKS PASSED', currval('pg_temp.t_pass');
 end $test$;
+
+-- ===========================================================================
+-- Discover and Activity: friend suggestions with reasons, hidden suggestions,
+-- and the Discover feed (friends / people you may know going, prices).
+-- Personas (all fictional): uma is the viewer. vic is her friend. wes is vic's
+-- friend (one mutual). xan holds a ticket for uma's next night. yas was
+-- checked in at a past night with her. zed lives in her city. ban (banned),
+-- nameless, blk (blocks uma), dis (hidden by uma) are vic's friends and must
+-- never show. pen has a pending request from uma. hid is only on a Count only
+-- night. hoa hosts.
+-- ===========================================================================
+do $social$
+declare
+  uma uuid := 'cccccccc-0000-4000-8000-000000000001';
+  vic uuid := 'cccccccc-0000-4000-8000-000000000002';
+  wes uuid := 'cccccccc-0000-4000-8000-000000000003';
+  xan uuid := 'cccccccc-0000-4000-8000-000000000004';
+  yas uuid := 'cccccccc-0000-4000-8000-000000000005';
+  zed uuid := 'cccccccc-0000-4000-8000-000000000006';
+  ban uuid := 'cccccccc-0000-4000-8000-000000000007';
+  non uuid := 'cccccccc-0000-4000-8000-000000000008';
+  blk uuid := 'cccccccc-0000-4000-8000-000000000009';
+  dis uuid := 'cccccccc-0000-4000-8000-00000000000a';
+  pen uuid := 'cccccccc-0000-4000-8000-00000000000b';
+  hoa uuid := 'cccccccc-0000-4000-8000-00000000000c';
+  hid uuid := 'cccccccc-0000-4000-8000-00000000000d';
+  v_today date := (now() at time zone 'Europe/London')::date;
+  ev_up uuid; ev_hidden uuid; ev_other uuid; ev_past uuid;
+  ev_priv uuid; ev_priv2 uuid; ev_sold uuid; ev_blk uuid;
+  r jsonb;
+  it jsonb;
+  n int;
+begin
+  -- ---- seed ----
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                          email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                          created_at, updated_at)
+  select '00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authenticated',
+         u.mail, '', now(), '{}', json_build_object('full_name', u.nm)::jsonb, now(), now()
+  from (values (uma, 'uma@social.dev', 'Uma Social'), (vic, 'vic@social.dev', 'Vic Social'),
+               (wes, 'wes@social.dev', 'Wes Social'), (xan, 'xan@social.dev', 'Xan Social'),
+               (yas, 'yas@social.dev', 'Yas Social'), (zed, 'zed@social.dev', 'Zed Social'),
+               (ban, 'ban@social.dev', 'Ban Social'), (non, 'non@social.dev', ''),
+               (blk, 'blk@social.dev', 'Blk Social'), (dis, 'dis@social.dev', 'Dis Social'),
+               (pen, 'pen@social.dev', 'Pen Social'), (hoa, 'hoa@social.dev', 'Hoa Host'),
+               (hid, 'hid@social.dev', 'Hid Social')) as u(id, mail, nm);
+
+  update public.profiles set location = 'Bristol' where id = uma;
+  update public.profiles set location = ' bristol ' where id = zed;
+  update public.profiles set banned_at = now() where id = ban;
+
+  insert into public.friend_requests (sender_id, receiver_id, status) values
+    (uma, vic, 'accepted'), (vic, wes, 'accepted'), (vic, ban, 'accepted'),
+    (vic, non, 'accepted'), (vic, blk, 'accepted'), (vic, dis, 'accepted'),
+    (uma, pen, 'pending');
+  insert into public.user_blocks (blocker_id, blocked_id) values (blk, uma);
+
+  insert into public.events (host_id, title, date, start_time, status, is_public, is_paid)
+    values (hoa, 'Social Up', v_today + 3, '22:00', 'published', true, true) returning id into ev_up;
+  insert into public.events (host_id, title, date, start_time, status, is_public, visibility)
+    values (hoa, 'Social Hidden', v_today + 2, '22:00', 'published', true, 'count_only') returning id into ev_hidden;
+  insert into public.events (host_id, title, date, start_time, status, is_public)
+    values (hoa, 'Social Other', v_today + 4, '22:00', 'published', true) returning id into ev_other;
+  insert into public.events (host_id, title, date, start_time, status, is_public)
+    values (hoa, 'Social Past', v_today - 5, '22:00', 'published', true) returning id into ev_past;
+  insert into public.events (host_id, title, date, start_time, status, is_public, discoverable)
+    values (hoa, 'Social Private', v_today + 5, '22:00', 'published', false, false) returning id into ev_priv;
+  insert into public.events (host_id, title, date, start_time, status, is_public, discoverable)
+    values (hoa, 'Social Private Two', v_today + 5, '22:00', 'published', false, false) returning id into ev_priv2;
+  insert into public.events (host_id, title, date, start_time, status, is_public, is_paid)
+    values (hoa, 'Social Sold', v_today + 6, '22:00', 'published', true, true) returning id into ev_sold;
+  insert into public.events (host_id, title, date, start_time, status, is_public)
+    values (blk, 'Social Blocked Host', v_today + 3, '22:00', 'published', true) returning id into ev_blk;
+
+  insert into public.ticket_tiers (event_id, name, price_minor, quantity) values (ev_up, 'GA', 1200, 100);
+  insert into public.ticket_tiers (event_id, name, price_minor, quantity, door_only) values (ev_up, 'Door', 500, 100, true);
+  insert into public.ticket_tiers (event_id, name, price_minor, quantity, sales_status) values
+    (ev_up, 'Gone', 800, 100, 'sold_out'), (ev_sold, 'GA', 1000, 10, 'sold_out');
+
+  insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source, created_by)
+  select e, u, m, s, 'manual', hoa
+  from (values
+    (ev_up, uma, 'uma@social.dev', 'approved'), (ev_up, vic, 'vic@social.dev', 'approved'),
+    (ev_up, xan, 'xan@social.dev', 'approved'), (ev_up, ban, 'ban@social.dev', 'approved'),
+    (ev_up, dis, 'dis@social.dev', 'approved'), (ev_up, pen, 'pen@social.dev', 'approved'),
+    (ev_hidden, uma, 'uma@social.dev', 'approved'), (ev_hidden, vic, 'vic@social.dev', 'approved'),
+    (ev_hidden, hid, 'hid@social.dev', 'approved'),
+    (ev_other, vic, 'vic@social.dev', 'approved'), (ev_other, xan, 'xan@social.dev', 'approved'),
+    (ev_priv, uma, 'uma@social.dev', 'invited')) as v(e, u, m, s);
+  insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source, created_by, checked_in_at)
+    values (ev_past, uma, 'uma@social.dev', 'checked_in', 'manual', hoa, now() - interval '5 days'),
+           (ev_past, yas, 'yas@social.dev', 'checked_in', 'manual', hoa, now() - interval '5 days');
+
+  -- ---- hidden suggestions: owner-only ----
+  perform pg_temp.impersonate(uma, 'uma@social.dev');
+  insert into public.friend_suggestion_dismissals (dismissed_id) values (dis);
+  select count(*) into n from public.friend_suggestion_dismissals;
+  if n <> 1 then raise exception 'FAIL: uma sees % hidden rows, want 1', n; end if;
+  perform pg_temp.impersonate(vic, 'vic@social.dev');
+  select count(*) into n from public.friend_suggestion_dismissals;
+  if n <> 0 then raise exception 'FAIL: vic reads uma''s hidden suggestions'; end if;
+  begin
+    insert into public.friend_suggestion_dismissals (user_id, dismissed_id) values (uma, wes);
+    raise exception 'FAIL: vic hid a suggestion for uma' using errcode = 'assert_failure';
+  exception when insufficient_privilege then null;
+  end;
+  execute 'reset role';
+  if has_table_privilege('anon', 'public.friend_suggestion_dismissals', 'select')
+     or has_table_privilege('anon', 'public.friend_suggestion_dismissals', 'insert') then
+    raise exception 'FAIL: anon can use friend_suggestion_dismissals';
+  end if;
+  if has_function_privilege('anon', 'public.get_discover_feed()', 'execute')
+     or has_function_privilege('anon', 'public.get_friend_suggestions(int, int, text)', 'execute') then
+    raise exception 'FAIL: anon can call the social RPCs';
+  end if;
+  perform pg_temp.ok('hidden suggestions: owner-only rows; anon has no access');
+
+  -- ---- suggestions with reasons ----
+  perform pg_temp.impersonate(uma, 'uma@social.dev');
+  r := public.get_friend_suggestions(0, 100);
+
+  it := jsonb_path_query_first(r -> 'items', '$[*] ? (@.email == "wes@social.dev")');
+  if it is null or it ->> 'reason' <> 'mutual' or (it ->> 'mutual')::int <> 1
+     or it -> 'via' ->> 0 <> 'Vic Social' or it ->> 'id' <> wes::text then
+    raise exception 'FAIL: wes should be a mutual suggestion via Vic: %', it;
+  end if;
+  perform pg_temp.ok('suggestions: mutual friend with the friend''s name');
+
+  it := jsonb_path_query_first(r -> 'items', '$[*] ? (@.email == "xan@social.dev")');
+  if it is null or it ->> 'reason' <> 'going' or it -> 'event' ->> 'id' <> ev_up::text then
+    raise exception 'FAIL: xan should be "going to Social Up": %', it;
+  end if;
+  it := jsonb_path_query_first(r -> 'items', '$[*] ? (@.email == "hid@social.dev")');
+  if it is null or it ->> 'reason' is not null then
+    raise exception 'FAIL: a Count only night must not give a reason: %', it;
+  end if;
+  perform pg_temp.ok('suggestions: same upcoming night only when the list shows names');
+
+  it := jsonb_path_query_first(r -> 'items', '$[*] ? (@.email == "yas@social.dev")');
+  if it is null or it ->> 'reason' <> 'night' or it -> 'event' ->> 'id' <> ev_past::text then
+    raise exception 'FAIL: yas should be "also at Social Past": %', it;
+  end if;
+  perform pg_temp.ok('suggestions: checked in at the same past night');
+
+  it := jsonb_path_query_first(r -> 'items', '$[*] ? (@.email == "zed@social.dev")');
+  if it is null or it ->> 'reason' <> 'city' or it ->> 'city' <> 'bristol' then
+    raise exception 'FAIL: zed should be "also in bristol": %', it;
+  end if;
+  perform pg_temp.ok('suggestions: same city, ignoring case and spaces');
+
+  if jsonb_path_exists(r -> 'items', '$[*] ? (@.email == "vic@social.dev" || @.email == "ban@social.dev"
+       || @.email == "non@social.dev" || @.email == "blk@social.dev" || @.email == "dis@social.dev"
+       || @.email == "pen@social.dev" || @.email == "uma@social.dev")') then
+    raise exception 'FAIL: friend, banned, nameless, blocked, hidden, pending or self suggested: %', r -> 'items';
+  end if;
+  perform pg_temp.ok('suggestions: no friends, pending, banned, nameless, blocked, hidden or self');
+
+  -- The strongest first: wes (mutual 1 = 4) and xan (going = 6) above zed (city = 1).
+  if (select min(o) from jsonb_array_elements(r -> 'items') with ordinality a(v, o)
+        where v ->> 'email' = 'xan@social.dev')
+     > (select min(o) from jsonb_array_elements(r -> 'items') with ordinality a(v, o)
+        where v ->> 'email' = 'zed@social.dev') then
+    raise exception 'FAIL: suggestion order wrong: %', r -> 'items';
+  end if;
+  perform pg_temp.ok('suggestions: ranked by signal strength');
+
+  r := public.get_friend_suggestions(0, 100, 'night');
+  if not jsonb_path_exists(r -> 'items', '$[*] ? (@.email == "yas@social.dev")')
+     or jsonb_path_exists(r -> 'items', '$[*] ? (@.email == "wes@social.dev" || @.email == "zed@social.dev")')
+     or (r -> 'counts' ->> 'night')::int < 1 or (r -> 'counts' ->> 'city')::int < 1
+     or (r ->> 'total')::int <> jsonb_array_length(r -> 'items') then
+    raise exception 'FAIL: reason filter wrong: %', r;
+  end if;
+  r := public.get_friend_suggestions(0, 1);
+  if jsonb_array_length(r -> 'items') <> 1 or not (r ->> 'hasMore')::boolean then
+    raise exception 'FAIL: suggestion paging wrong: %', r;
+  end if;
+  begin
+    perform public.get_friend_suggestions(0, 10, 'astrology');
+    raise exception 'FAIL: unknown reason accepted' using errcode = 'assert_failure';
+  exception when raise_exception then null;
+  end;
+  perform pg_temp.ok('suggestions: reason filter, counts and paging');
+
+  -- ---- Discover feed ----
+  r := public.get_discover_feed();
+
+  it := jsonb_path_query_first(r -> 'events', '$[*] ? (@.event.id == $id)', jsonb_build_object('id', ev_up));
+  if it is null or not (it ->> 'onDiscover')::boolean or it ->> 'myStatus' <> 'approved'
+     or (it ->> 'fromPriceMinor')::int <> 1200 or (it ->> 'soldOut')::boolean
+     or not jsonb_path_exists(it -> 'friends', '$[*] ? (@.email == "vic@social.dev")')
+     or not jsonb_path_exists(it -> 'mayKnow', '$[*] ? (@.email == "xan@social.dev")') then
+    raise exception 'FAIL: Social Up wrong: %', it;
+  end if;
+  if jsonb_path_exists(it -> 'mayKnow', '$[*] ? (@.email == "ban@social.dev" || @.email == "dis@social.dev"
+       || @.email == "pen@social.dev" || @.email == "vic@social.dev" || @.email == "uma@social.dev")') then
+    raise exception 'FAIL: may-know list leaks: %', it -> 'mayKnow';
+  end if;
+  perform pg_temp.ok('discover: my night with friends, people I may know and the cheapest ticket on sale');
+
+  it := jsonb_path_query_first(r -> 'events', '$[*] ? (@.event.id == $id)', jsonb_build_object('id', ev_hidden));
+  if it is null or jsonb_array_length(it -> 'friends') <> 0 or jsonb_array_length(it -> 'mayKnow') <> 0 then
+    raise exception 'FAIL: a Count only night shows names: %', it;
+  end if;
+  it := jsonb_path_query_first(r -> 'events', '$[*] ? (@.event.id == $id)', jsonb_build_object('id', ev_other));
+  if it is null or not jsonb_path_exists(it -> 'friends', '$[*] ? (@.email == "vic@social.dev")')
+     or jsonb_array_length(it -> 'mayKnow') <> 0 or it ->> 'myStatus' is not null then
+    raise exception 'FAIL: a night without my ticket must show friends only: %', it;
+  end if;
+  perform pg_temp.ok('discover: names follow Who''s going; non-friends only where I hold a ticket');
+
+  it := jsonb_path_query_first(r -> 'events', '$[*] ? (@.event.id == $id)', jsonb_build_object('id', ev_priv));
+  if it is null or (it ->> 'onDiscover')::boolean or it ->> 'myStatus' <> 'invited' then
+    raise exception 'FAIL: my private invite missing or listed on Discover: %', it;
+  end if;
+  if jsonb_path_exists(r -> 'events', '$[*] ? (@.event.id == $a || @.event.id == $b || @.event.id == $c)',
+       jsonb_build_object('a', ev_priv2, 'b', ev_past, 'c', ev_blk)) then
+    raise exception 'FAIL: private, past or blocked-host night listed: %', r;
+  end if;
+  it := jsonb_path_query_first(r -> 'events', '$[*] ? (@.event.id == $id)', jsonb_build_object('id', ev_sold));
+  if it is null or not (it ->> 'soldOut')::boolean or it ->> 'fromPriceMinor' is not null then
+    raise exception 'FAIL: sold out night wrong: %', it;
+  end if;
+  perform pg_temp.ok('discover: private invites included, others, past and blocked hosts left out, sold out flagged');
+
+  execute 'reset role';
+  raise notice 'SOCIAL CHECKS PASSED';
+end $social$;
