@@ -11,7 +11,7 @@ const seedCurrentUser = (me) => queryClientInstance.setQueryData(['currentUser']
 // already consumes (user, isAuthenticated, isLoadingAuth, authError,
 // navigateToLogin, logout) — authError.type === 'auth_required' makes the app
 // shell render the login screen.
-const AuthContext = createContext();
+const AuthContext = createContext(null);
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null);

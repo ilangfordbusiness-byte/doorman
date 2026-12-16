@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/data";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { ArrowLeft, UserPlus, Users, Check, X, UserCheck, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
@@ -16,23 +16,9 @@ import FriendsSearch from "../components/FriendsSearch";
 import ActivityFeed from "../components/ActivityFeed";
 import DoorListInvitesSection from "../components/DoorListInvitesSection";
 import { useNotifications } from "@/hooks/useNotifications";
+import { useFriendsData } from "@/hooks/useFriendsData";
 
 const PAGE_SIZE = 50;
-
-async function loadFriendsData(me) {
-  const [sent, received] = await Promise.all([
-    api.entities.FriendRequest.filter({ sender_email: me.email }),
-    api.entities.FriendRequest.filter({ receiver_email: me.email }),
-  ]);
-  const acceptedSent = sent.filter((r) => r.status === "accepted").map((r) => ({ email: r.receiver_email, name: r.receiver_name, picture: r.receiver_picture }));
-  const acceptedReceived = received.filter((r) => r.status === "accepted").map((r) => ({ email: r.sender_email, name: r.sender_name, picture: r.sender_picture }));
-  return {
-    me,
-    friends: [...acceptedSent, ...acceptedReceived],
-    requests: received.filter((r) => r.status === "pending"),
-    sentSet: new Set(sent.map((r) => r.receiver_email)),
-  };
-}
 
 export default function Friends() {
   const { toast } = useToast();
@@ -45,12 +31,7 @@ export default function Friends() {
   const { data: notifs } = useNotifications();
   const doorListInvites = notifs?.doorListInvites ?? [];
   const { data: me } = useCurrentUser();
-  const { data: fd, isLoading: loading } = useQuery({
-    queryKey: ["friendsData"],
-    queryFn: () => loadFriendsData(me),
-    enabled: !!me,
-    staleTime: 60 * 1000,
-  });
+  const { data: fd, isLoading: loading } = useFriendsData();
   const friends = fd?.friends ?? [];
   const requests = fd?.requests ?? [];
   const sentSet = fd?.sentSet ?? new Set();

@@ -7,7 +7,7 @@ import { CreditCard, Wallet, ExternalLink, CheckCircle2, AlertCircle, Loader2, U
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/use-toast";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
-import { CountryPicker, defaultPayoutCountry } from "@/components/StripeConnectPanel";
+import { CountryPicker, defaultPayoutCountry } from "@/components/PayoutsCard";
 
 function inIframe() {
   try { return window.self !== window.top; } catch { return true; }
@@ -31,7 +31,7 @@ export default function BusinessStripePanel({ business }) {
   // Only the business owner changes payouts; team members see status only.
   const [canManage, setCanManage] = useState(false);
   const [ownerName, setOwnerName] = useState(null);
-  // See StripeConnectPanel: the account's country is fixed at creation.
+  // See PayoutsCard: the account's country is fixed at creation.
   const { data: me } = useCurrentUser();
   const myPhone = /** @type {{ phone?: string } | undefined} */ (me)?.phone;
   const [country, setCountry] = useState(null);

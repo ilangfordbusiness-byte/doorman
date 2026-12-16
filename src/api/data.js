@@ -507,12 +507,14 @@ const ENTITIES = {
 
   FriendRequest: {
     table: "friend_requests",
-    select: `id, status, created_at, updated_at,
+    select: `id, status, sender_id, receiver_id, created_at, updated_at,
       sender:profiles!friend_requests_sender_id_fkey(${PROFILE_JOIN}),
       receiver:profiles!friend_requests_receiver_id_fkey(${PROFILE_JOIN})`,
     toApp: (r) => ({
       ...base(r),
       status: r.status,
+      sender_id: r.sender_id,
+      receiver_id: r.receiver_id,
       sender_email: r.sender?.email ?? null,
       sender_name: r.sender?.full_name ?? "",
       sender_picture: r.sender?.avatar_url ?? "",
@@ -527,7 +529,9 @@ const ENTITIES = {
       if ("status" in obj) out.status = obj.status;
       if (isCreate) {
         out.sender_id = (await resolveUserId(obj.sender_email)) ?? (await uid());
-        out.receiver_id = await resolveUserId(obj.receiver_email);
+        // By id from the shared profile page (/u/:id), which never has the
+        // other person's email; by email everywhere else.
+        out.receiver_id = obj.receiver_id || await resolveUserId(obj.receiver_email);
         if (!out.receiver_id) throw new Error("User not found");
         out.status = obj.status || "pending";
       }
@@ -1820,6 +1824,32 @@ const push = {
 // DJ profiles: a performer-centric view of any profile — their bio/links plus
 // the public events they're in the lineup for (upcoming + past = a résumé).
 // ---------------------------------------------------------------------------
+// Shareable profile (/u/<id>): name, photo, socials and the three counts,
+// through get_public_profile, which also works with no session. Null when the
+// profile can't be shown (unknown, nameless, deleted, banned or blocked).
+const profiles = {
+  async getPublic(id) {
+    if (!id) return null;
+    const { data, error } = await supabase.rpc("get_public_profile", { p_id: id });
+    throwOn(error);
+    if (!data) return null;
+    return {
+      id: data.id,
+      full_name: data.name,
+      profile_picture: data.avatar_url,
+      instagram: data.instagram,
+      snapchat: data.snapchat,
+      location: data.location,
+      created_date: data.joined,
+      stats: {
+        nights_out: Number(data.nights_out) || 0,
+        friends: Number(data.friends) || 0,
+        hosted: Number(data.hosted) || 0,
+      },
+    };
+  },
+};
+
 const djs = {
   async getProfile(id) {
     if (!id) return null;
@@ -2088,4 +2118,4 @@ const doorScan = {
   },
 };
 
-export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, safety, appConfig, wallet, shortLinks, doorLinks, doorScan };
+export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, profiles, safety, appConfig, wallet, shortLinks, doorLinks, doorScan };
