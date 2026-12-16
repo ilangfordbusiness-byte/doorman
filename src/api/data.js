@@ -1446,6 +1446,10 @@ const functions = {
       }
       case "getGuestDashboard":
         return rpc("get_guest_dashboard");
+      // Discover and Activity: upcoming nights with friends and people you may
+      // know going, and the cheapest ticket on sale. Blocks are applied in SQL.
+      case "getDiscoverFeed":
+        return rpc("get_discover_feed");
       case "getNotifications":
         return rpc("get_notifications");
       case "getEventAttendees": {
@@ -1460,10 +1464,13 @@ const functions = {
         }
         return res;
       }
+      // People you may know, each with a reason (mutual / going / night /
+      // city). `reason` keeps only people with that signal.
       case "getFriendSuggestions": {
         const res = await rpc("get_friend_suggestions", {
           p_offset: body.offset ?? 0,
           p_limit: body.limit ?? 20,
+          p_reason: body.reason ?? null,
         });
         const sets = await blockedSets();
         if (Array.isArray(res.data?.items)) {
@@ -1937,6 +1944,25 @@ const safety = {
 };
 
 // ---------------------------------------------------------------------------
+// Social: hide someone from "People you may know" for good. The row is the
+// caller's own (RLS); hiding someone twice is not an error.
+// ---------------------------------------------------------------------------
+const social = {
+  async hideSuggestion(userId) {
+    if (!userId) throw new Error("Missing user");
+    const { error } = await supabase
+      .from("friend_suggestion_dismissals")
+      .upsert({ dismissed_id: userId }, { onConflict: "user_id,dismissed_id", ignoreDuplicates: true });
+    throwOn(error);
+  },
+  async unhideSuggestion(userId) {
+    const { error } = await supabase
+      .from("friend_suggestion_dismissals").delete().eq("dismissed_id", userId);
+    throwOn(error);
+  },
+};
+
+// ---------------------------------------------------------------------------
 // App-wide settings readable with no session. One row; changed in SQL only.
 // ---------------------------------------------------------------------------
 // Short links (/e/<slug> and /e/<slug>/<promoter link name>). Public: works
@@ -2118,4 +2144,4 @@ const doorScan = {
   },
 };
 
-export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, profiles, safety, appConfig, wallet, shortLinks, doorLinks, doorScan };
+export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, profiles, safety, social, appConfig, wallet, shortLinks, doorLinks, doorScan };

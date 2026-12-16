@@ -16,6 +16,8 @@ export async function loadFriendsData(me) {
     me,
     friends: [...acceptedSent, ...acceptedReceived],
     requests: received.filter((r) => r.status === "pending"),
+    // Requests I sent that are still waiting (the Requests tab can cancel them).
+    sent: sent.filter((r) => r.status === "pending"),
     sentSet: new Set(sent.map((r) => r.receiver_email)),
   };
 }
