@@ -1,317 +1,322 @@
-import { useState, useEffect, useRef } from "react";
-import { Link } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
+import { Search, X, Home, Users, Calendar, Share, Check, ChevronRight, UserPlus, Loader2 } from "lucide-react";
 import { api } from "@/api/data";
-import { useCurrentUser } from "@/hooks/useCurrentUser";
-import { ArrowLeft, UserPlus, Users, Check, X, UserCheck, Loader2, ChevronLeft, ChevronRight } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import HomeButton from "@/components/HomeButton";
-import SlidingTabs from "@/components/SlidingTabs";
-import { useToast } from "@/components/ui/use-toast";
-import LoadingSpinner from "../components/LoadingSpinner";
-import UserAvatar from "../components/UserAvatar";
-import FriendProfile from "../components/FriendProfile";
-import SuggestionProfile from "../components/SuggestionProfile";
-import FriendsSearch from "../components/FriendsSearch";
-import ActivityFeed from "../components/ActivityFeed";
-import DoorListInvitesSection from "../components/DoorListInvitesSection";
 import { useNotifications } from "@/hooks/useNotifications";
 import { useFriendsData } from "@/hooks/useFriendsData";
+import { useDiscoverFeed } from "@/hooks/useDiscoverFeed";
+import { useFriendActions } from "@/hooks/useFriendActions";
+import { useShareProfile } from "@/hooks/useShareProfile";
+import { splitFeed, friendNextNights } from "@/lib/social";
+import Avatar from "@/components/Avatar";
+import FriendProfile from "@/components/FriendProfile";
+import SuggestionProfile from "@/components/SuggestionProfile";
+import FriendsSearch from "@/components/FriendsSearch";
+import DoorListInvitesSection from "@/components/DoorListInvitesSection";
+import {
+  PageHeader, IconButton, SegTabs, SectionHead, EventRow, SlimNote, HeroCard, GradButton, DarkButton, CARD, GRAD_BTN,
+} from "@/components/social/parts";
+import { FeaturedNight, RecentRow } from "@/components/social/cards";
+import PeopleYouMayKnow from "@/components/social/PeopleYouMayKnow";
 
-const PAGE_SIZE = 50;
+// Activity (bottom nav). Three tabs:
+//   activity  friend requests, then upcoming nights your friends (or people
+//             you may know) are going to, then a long list of people you may
+//             know, then a little recent activity
+//   requests  every friend request waiting for you, and the ones you sent
+//   friends   your friends and the next night each is going to
+// Old links keep working: ?tab=requests and ?tab=friends open those tabs,
+// ?tab=search opens the people search, ?tab=suggestions opens Activity.
+const TABS = ["activity", "requests", "friends"];
+const AVATAR_BG = "bg-[linear-gradient(140deg,hsl(270_70%_45%),hsl(320_70%_45%))]";
 
 export default function Friends() {
-  const { toast } = useToast();
-  const queryClient = useQueryClient();
-  // ?tab=requests opens straight on requests (linked from Home's "Needs you").
-  const [tab, setTab] = useState(() => {
-    const t = new URLSearchParams(window.location.search).get("tab");
-    return ["activity", "search", "suggestions", "requests", "friends"].includes(t) ? t : "activity";
-  });
+  const [searchParams, setSearchParams] = useSearchParams();
+  const raw = searchParams.get("tab");
+  const tab = TABS.includes(raw) ? raw : "activity";
+  const [searchOpen, setSearchOpen] = useState(raw === "search");
+  const setTab = (id) => { setSearchParams({ tab: id }, { replace: true }); window.scrollTo(0, 0); };
+
   const { data: notifs } = useNotifications();
-  const doorListInvites = notifs?.doorListInvites ?? [];
-  const { data: me } = useCurrentUser();
-  const { data: fd, isLoading: loading } = useFriendsData();
+  const { data: fd, isLoading } = useFriendsData();
   const friends = fd?.friends ?? [];
   const requests = fd?.requests ?? [];
+  const sent = fd?.sent ?? [];
   const sentSet = fd?.sentSet ?? new Set();
+  const actions = useFriendActions();
+  const share = useShareProfile();
+  const feed = useDiscoverFeed();
+
   const [viewingFriend, setViewingFriend] = useState(null);
   const [viewingSuggestion, setViewingSuggestion] = useState(null);
   const [viewingRequest, setViewingRequest] = useState(null);
 
-  // Suggestions: discrete pages of PAGE_SIZE you flick between (Prev/Next).
-  const [suggestions, setSuggestions] = useState([]);
-  const [sugLoading, setSugLoading] = useState(false);
-  const [sugTotal, setSugTotal] = useState(0);
-  const [sugPage, setSugPage] = useState(0); // 0-based
-  // In-flight lock so a double-tap doesn't fire a second friend-request
-  // insert/response. The DB's unique(sender_id, receiver_id) already rejects a
-  // duplicate request, but the second call would surface as an uncaught
-  // rejection and a stray toast. Ref = synchronous guard; state = disabled UI.
-  // Keyed by target email for sends, by request id for responses.
-  const busyRef = useRef(new Set());
-  const [busyKeys, setBusyKeys] = useState(() => new Set());
-  const markBusy = (key, on) => {
-    if (on) busyRef.current.add(key);
-    else busyRef.current.delete(key);
-    setBusyKeys(new Set(busyRef.current));
-  };
-
-  useEffect(() => {
-    loadPage(0);
-  }, []);
-
-  async function loadPage(page) {
-    if (sugLoading || page < 0) return;
-    setSugLoading(true);
-    try {
-      const res = await api.functions.invoke("getFriendSuggestions", { offset: page * PAGE_SIZE, limit: PAGE_SIZE });
-      const data = res.data;
-      if (data?.error) throw new Error(data.error);
-      setSuggestions(data.items || []);
-      setSugTotal(data.total || 0);
-      setSugPage(page);
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    } catch {
-      setSuggestions([]);
-    }
-    setSugLoading(false);
-  }
-
-  async function sendRequest(target) {
-    if (busyRef.current.has(target.email)) return;
-    markBusy(target.email, true);
-    try {
-      await api.entities.FriendRequest.create({
-        sender_email: me.email,
-        sender_name: me.full_name,
-        sender_picture: me.profile_picture || "",
-        receiver_email: target.email,
-        receiver_name: target.full_name,
-        receiver_picture: target.profile_picture || "",
-        status: "pending",
-      });
-      queryClient.invalidateQueries(["friendsData"]);
-      toast({ title: "Friend request sent!" });
-    } catch (e) {
-      toast({ title: e?.message || "Couldn't send request", variant: "destructive" });
-    } finally {
-      markBusy(target.email, false);
-    }
-  }
-
-  async function respond(req, status) {
-    if (busyRef.current.has(req.id)) return;
-    markBusy(req.id, true);
-    try {
-      await api.entities.FriendRequest.update(req.id, { status });
-      queryClient.invalidateQueries(["friendsData"]);
-      queryClient.invalidateQueries(["notifications"]);
-      if (status === "accepted") {
-        toast({ title: "Friend added!" });
-      }
-    } catch (e) {
-      toast({ title: e?.message || "Couldn't update request", variant: "destructive" });
-    } finally {
-      markBusy(req.id, false);
-    }
-  }
-
-  const tabs = [
-    { id: "activity", label: "Activity" },
-    { id: "search", label: "Search" },
-    { id: "suggestions", label: "Suggest" },
-    { id: "requests", label: "Requests", badge: requests.length },
-    { id: "friends", label: "Friends", badge: friends.length },
-  ];
+  const sub = isLoading ? " "
+    : friends.length ? `You and ${friends.length} friend${friends.length === 1 ? "" : "s"}`
+      : "Your friends' nights, all in one place";
 
   return (
-    <div className="max-w-lg mx-auto px-4 pt-4 pb-8">
-      <div className="flex items-center gap-3 mb-5">
-        <Link to="/">
-          <Button variant="ghost" size="icon" className="rounded-full">
-            <ArrowLeft className="w-5 h-5" />
-          </Button>
-        </Link>
-        <h1 className="font-heading font-bold text-xl flex-1">Friends</h1>
-        <HomeButton />
+    <div className="relative max-w-lg mx-auto pb-8">
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-[480px] overflow-hidden" aria-hidden="true">
+        <div className="absolute w-[420px] h-[420px] -top-[160px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.4),transparent_65%)] animate-blob motion-reduce:animate-none" />
+        <div className="absolute w-[380px] h-[380px] top-[40px] -right-[200px] rounded-full bg-[radial-gradient(circle,hsl(320_90%_62%/0.24),transparent_65%)] animate-blob-reverse motion-reduce:animate-none" />
+      </div>
+      <div className="relative px-[18px]">
+        <PageHeader title="Activity" sub={sub}>
+          <IconButton label={searchOpen ? "Close search" : "Find people"} onClick={() => setSearchOpen((o) => !o)}>
+            {searchOpen ? <X className="w-[18px] h-[18px]" /> : <Search className="w-[18px] h-[18px]" />}
+          </IconButton>
+          <Link to="/" aria-label="Home" className="w-[42px] h-[42px] rounded-full grid place-items-center bg-secondary/80 border border-border active:scale-95 transition-transform">
+            <Home className="w-[18px] h-[18px]" />
+          </Link>
+        </PageHeader>
+
+        <SegTabs className="mt-4" value={tab} onChange={setTab}
+          tabs={[
+            { id: "activity", label: "Activity" },
+            { id: "requests", label: "Requests", badge: requests.length },
+            { id: "friends", label: "Friends", count: friends.length },
+          ]} />
+
+        {searchOpen && (
+          <div className="mt-4">
+            <FriendsSearch me={fd?.me} friendEmails={new Set(friends.map((f) => f.email))} friends={friends}
+              sentSet={sentSet} onSend={actions.sendRequest} />
+          </div>
+        )}
+
+        {tab === "activity" && (
+          <ActivityTab
+            loading={isLoading} friends={friends} requests={requests} sentSet={sentSet} feed={feed} actions={actions}
+            doorListInvites={notifs?.doorListInvites ?? []} onShare={share}
+            onSeeRequests={() => setTab("requests")}
+            onOpenRequest={setViewingRequest} onOpenPerson={setViewingSuggestion} onOpenFriend={setViewingFriend} />
+        )}
+        {tab === "requests" && (
+          <RequestsTab requests={requests} sent={sent} actions={actions}
+            onOpenRequest={setViewingRequest} onFindPeople={() => setTab("activity")} />
+        )}
+        {tab === "friends" && (
+          <FriendsTab loading={isLoading} friends={friends} events={feed.data ?? []}
+            onOpen={setViewingFriend} onFindPeople={() => setTab("activity")} onShare={share} />
+        )}
       </div>
 
-      {/* Tabs */}
-      <SlidingTabs className="mb-5" tabs={tabs} value={tab} onChange={setTab} />
-
       {viewingFriend && (
-        <FriendProfile
-          friend={viewingFriend}
-          myEmail={me?.email}
-          myFriends={friends}
-          onClose={() => setViewingFriend(null)}
-        />
+        <FriendProfile friend={viewingFriend} myEmail={fd?.me?.email} myFriends={friends} onClose={() => setViewingFriend(null)} />
       )}
-
       {viewingSuggestion && (
-        <SuggestionProfile
-          user={viewingSuggestion}
-          myEmail={me?.email}
-          myFriends={friends}
+        <SuggestionProfile user={viewingSuggestion} myEmail={fd?.me?.email} myFriends={friends}
           sent={sentSet.has(viewingSuggestion.email)}
-          onSend={() => { sendRequest(viewingSuggestion); setViewingSuggestion(null); }}
-          onClose={() => setViewingSuggestion(null)}
-        />
+          onSend={() => { actions.sendRequest(viewingSuggestion); setViewingSuggestion(null); }}
+          onClose={() => setViewingSuggestion(null)} />
       )}
-
       {viewingRequest && (
         <SuggestionProfile
           user={{ email: viewingRequest.sender_email, full_name: viewingRequest.sender_name, profile_picture: viewingRequest.sender_picture }}
-          myEmail={me?.email}
-          myFriends={friends}
-          onClose={() => setViewingRequest(null)}
+          myEmail={fd?.me?.email} myFriends={friends} onClose={() => setViewingRequest(null)}
           footer={
             <div className="flex gap-2">
-              <Button variant="outline" className="flex-1 rounded-xl" onClick={() => { respond(viewingRequest, "declined"); setViewingRequest(null); }}>
+              <DarkButton className="flex-1" onClick={() => { actions.respond(viewingRequest, "declined"); setViewingRequest(null); }}>
                 <X className="w-4 h-4" /> Decline
-              </Button>
-              <Button className="flex-1 rounded-xl" onClick={() => { respond(viewingRequest, "accepted"); setViewingRequest(null); }}>
+              </DarkButton>
+              <GradButton className="flex-1" onClick={() => { actions.respond(viewingRequest, "accepted"); setViewingRequest(null); }}>
                 <Check className="w-4 h-4" /> Accept
-              </Button>
+              </GradButton>
             </div>
-          }
-        />
-      )}
-
-      {loading ? (
-        <LoadingSpinner />
-      ) : (
-        <>
-          {tab === "activity" && <DoorListInvitesSection invites={doorListInvites} />}
-          {tab === "activity" && (
-            <ActivityFeed
-              sentSet={sentSet}
-              requests={requests}
-              onRespond={respond}
-              onSendRequest={sendRequest}
-              onOpenProfile={(u) => setViewingSuggestion(u)}
-              onGoToRequests={() => setTab("requests")}
-              onFindFriends={() => setTab("suggestions")}
-            />
-          )}
-
-          {tab === "search" && (
-            <FriendsSearch
-              me={me}
-              friendEmails={new Set(friends.map((f) => f.email))}
-              friends={friends}
-              sentSet={sentSet}
-              onSend={sendRequest}
-            />
-          )}
-
-          {tab === "suggestions" && (() => {
-            const totalPages = Math.max(1, Math.ceil(sugTotal / PAGE_SIZE));
-            return (
-            <div className="space-y-2">
-              {suggestions.length === 0 && !sugLoading && (
-                <Empty message="No suggestions right now" />
-              )}
-              {suggestions.map((u) => {
-                const mutual = Number(u.mutual || 0);
-                const reason = mutual > 0 ? `${mutual} mutual friend${mutual === 1 ? "" : "s"}` : "";
-                return (
-                  <UserRow key={u.email} user={u} reason={reason} onClick={() => setViewingSuggestion(u)}>
-                    {sentSet.has(u.email) ? (
-                      <span className="text-xs text-muted-foreground font-medium">Sent</span>
-                    ) : (
-                      <Button size="sm" disabled={busyKeys.has(u.email)} className="rounded-full h-8 gap-1 text-xs" onClick={(e) => { e.stopPropagation(); sendRequest(u); }}>
-                        <UserPlus className="w-3.5 h-3.5" /> Add
-                      </Button>
-                    )}
-                  </UserRow>
-                );
-              })}
-              {sugLoading && (
-                <div className="flex justify-center py-4">
-                  <Loader2 className="w-5 h-5 text-muted-foreground animate-spin" />
-                </div>
-              )}
-              {totalPages > 1 && (
-                <div className="flex items-center justify-between gap-3 pt-3">
-                  <Button variant="outline" size="sm" className="rounded-xl gap-1"
-                    disabled={sugLoading || sugPage === 0} onClick={() => loadPage(sugPage - 1)}>
-                    <ChevronLeft className="w-4 h-4" /> Prev
-                  </Button>
-                  <span className="text-xs text-muted-foreground font-medium">
-                    Page {sugPage + 1} of {totalPages} · {sugTotal} people
-                  </span>
-                  <Button variant="outline" size="sm" className="rounded-xl gap-1"
-                    disabled={sugLoading || sugPage >= totalPages - 1} onClick={() => loadPage(sugPage + 1)}>
-                    Next <ChevronRight className="w-4 h-4" />
-                  </Button>
-                </div>
-              )}
-            </div>
-            );
-          })()}
-
-          {tab === "requests" && (
-            <div className="space-y-2">
-              {requests.length === 0 && <Empty message="No pending requests" />}
-              {requests.map((req) => (
-                <UserRow key={req.id} user={{ full_name: req.sender_name, email: req.sender_email, profile_picture: req.sender_picture }} reason="Wants to be friends" onClick={() => setViewingRequest(req)}>
-                  <div className="flex gap-1.5">
-                    <button disabled={busyKeys.has(req.id)} onClick={(e) => { e.stopPropagation(); respond(req, "accepted"); }} className="w-8 h-8 rounded-full bg-emerald-500/15 flex items-center justify-center text-emerald-400 hover:bg-emerald-500/25 transition-colors disabled:opacity-50">
-                      <Check className="w-4 h-4" />
-                    </button>
-                    <button disabled={busyKeys.has(req.id)} onClick={(e) => { e.stopPropagation(); respond(req, "declined"); }} className="w-8 h-8 rounded-full bg-secondary flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors disabled:opacity-50">
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </UserRow>
-              ))}
-            </div>
-          )}
-
-          {tab === "friends" && (
-            <div className="space-y-2">
-              {friends.length === 0 && <Empty message="No friends yet — check Suggestions!" />}
-              {friends.map((f) => (
-                <UserRow
-                  key={f.email}
-                  user={{ full_name: f.name, email: f.email, profile_picture: f.picture }}
-                  reason="Friend"
-                  onClick={() => setViewingFriend(f)}
-                >
-                  <UserCheck className="w-4 h-4 text-emerald-400" />
-                </UserRow>
-              ))}
-            </div>
-          )}
-        </>
+          } />
       )}
     </div>
   );
 }
 
-function UserRow({ user, reason, children, onClick }) {
+// One incoming request: tap the person to see their profile.
+function RequestRow({ req, actions, onOpen }) {
+  const busy = actions.busy.has(req.id);
   return (
-    <div
-      className={`flex items-center gap-3 bg-secondary/40 rounded-xl px-4 py-3 border border-border/50 ${onClick ? "cursor-pointer hover:border-primary/30 transition-colors active:scale-[0.99]" : ""}`}
-      onClick={onClick}
-    >
-      <UserAvatar email={user.email} fallbackSrc={user.profile_picture} name={user.full_name || user.email} size="w-10 h-10" textClass="text-sm" />
-      <div className="flex-1 min-w-0">
-        <p className="text-sm font-semibold truncate">{user.full_name || user.email}</p>
-        {reason && <p className="text-[11px] text-muted-foreground">{reason}</p>}
+    <div className="flex items-center gap-3 px-3 py-2.5 [&+&]:border-t [&+&]:border-[hsl(240_10%_12%)]">
+      <button type="button" onClick={() => onOpen(req)} className="flex items-center gap-3 flex-1 min-w-0 text-left">
+        <Avatar src={req.sender_picture} name={req.sender_name || req.sender_email} size="w-11 h-11"
+          textClass="text-[15px] font-bold text-white" className={AVATAR_BG} />
+        <span className="flex-1 min-w-0">
+          <span className="block text-[14.5px] font-semibold truncate">{req.sender_name || req.sender_email}</span>
+          <span className="block text-[12px] text-muted-foreground mt-0.5">Wants to be friends</span>
+        </span>
+      </button>
+      <button type="button" disabled={busy} onClick={() => actions.respond(req, "accepted")}
+        className={`h-[34px] px-3.5 rounded-xl text-[13px] font-semibold shrink-0 disabled:opacity-60 active:scale-95 transition-transform ${GRAD_BTN}`}>
+        Accept
+      </button>
+      <button type="button" disabled={busy} onClick={() => actions.respond(req, "declined")} aria-label={`Decline ${req.sender_name || "request"}`}
+        className="w-[34px] h-[34px] rounded-xl grid place-items-center bg-secondary border border-border shrink-0 disabled:opacity-60">
+        <X className="w-4 h-4" />
+      </button>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Activity tab
+// ---------------------------------------------------------------------------
+function ActivityTab({ loading, friends, requests, sentSet, feed, actions, doorListInvites, onShare, onSeeRequests, onOpenRequest, onOpenPerson, onOpenFriend }) {
+  const nights = useMemo(() => splitFeed(feed.data ?? []).nights, [feed.data]);
+  const [featured, ...more] = nights;
+  const people = { sentSet, onAdd: actions.sendRequest, onOpen: onOpenPerson, busy: actions.busy };
+
+  return (
+    <>
+      <DoorListInvitesSection invites={doorListInvites} className="mt-5" />
+
+      {requests.length > 0 && (
+        <section className="mt-6">
+          <SectionHead title="Friend requests" count={requests.length} />
+          <div className={`${CARD} overflow-hidden`}>
+            {requests.slice(0, 3).map((req) => <RequestRow key={req.id} req={req} actions={actions} onOpen={onOpenRequest} />)}
+            {requests.length > 3 && (
+              <button type="button" onClick={onSeeRequests}
+                className="w-full py-3.5 border-t border-[hsl(240_10%_12%)] text-[13px] font-semibold text-[hsl(270_90%_75%)]">
+                See all {requests.length} requests
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {!loading && !friends.length && !requests.length && (
+        <HeroCard icon={Users} title="Find the people you go out with"
+          text="When you're friends on DoorMan you'll see the nights they're going to, and they'll see yours.">
+          <DarkButton onClick={onShare}><Share className="w-4 h-4" /> Share my profile link</DarkButton>
+        </HeroCard>
+      )}
+
+      {featured ? (
+        <section className="mt-7">
+          <SectionHead title="Nights coming up"
+            aside={<span className="text-[13px] text-muted-foreground">{featured.friends?.length ? "with your friends" : "with people you may know"}</span>} />
+          <FeaturedNight item={featured} />
+          {more.length > 0 && <div className="space-y-2.5 mt-2.5">{more.map((it) => <EventRow key={it.event.id} item={it} showPrice={false} />)}</div>}
+        </section>
+      ) : friends.length > 0 && !feed.isLoading ? (
+        <section className="mt-7">
+          <SectionHead title="Nights coming up" />
+          <SlimNote icon={Calendar} text="None of your friends have a ticket yet." action="See what's on" to="/guest?tab=discover" />
+        </section>
+      ) : null}
+
+      <PeopleYouMayKnow {...people} title="People you may know" className="mt-7" />
+
+      <Recent onOpenProfile={onOpenFriend} />
+    </>
+  );
+}
+
+// A little recent activity (friends hosting, new friendships). Friends going
+// to nights are already in "Nights coming up", so they're not repeated here.
+function Recent({ onOpenProfile }) {
+  const [all, setAll] = useState(false);
+  const feed = useQuery({
+    queryKey: ["activityFeed"],
+    queryFn: async () => (await api.functions.invoke("getActivityFeed", { offset: 0, limit: 30 })).data?.items ?? [],
+    staleTime: 60 * 1000,
+  });
+  const items = (feed.data ?? []).filter((it) => it.type !== "friend_going");
+  if (!items.length) return null;
+  const shown = all ? items : items.slice(0, 4);
+  return (
+    <section className="mt-7">
+      <SectionHead title="Recent" />
+      <div>{shown.map((it, i) => <RecentRow key={`${it.type}-${it.ts}-${i}`} item={it} onOpenProfile={onOpenProfile} />)}</div>
+      {items.length > shown.length && (
+        <button type="button" onClick={() => setAll(true)} className="mt-1 w-full py-2 text-[13px] font-semibold text-[hsl(270_90%_75%)]">
+          Show more
+        </button>
+      )}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Requests tab
+// ---------------------------------------------------------------------------
+function RequestsTab({ requests, sent, actions, onOpenRequest, onFindPeople }) {
+  return (
+    <>
+      <section className="mt-6">
+        <SectionHead title="Waiting for you" count={requests.length} />
+        {requests.length ? (
+          <div className={`${CARD} overflow-hidden`}>
+            {requests.map((req) => <RequestRow key={req.id} req={req} actions={actions} onOpen={onOpenRequest} />)}
+          </div>
+        ) : (
+          <SlimNote icon={UserPlus} text="No friend requests right now." action="Find people" onAction={onFindPeople} />
+        )}
+      </section>
+      {sent.length > 0 && (
+        <section className="mt-7">
+          <SectionHead title="Sent by you" />
+          <div className={`${CARD} overflow-hidden`}>
+            {sent.map((r) => (
+              <div key={r.id} className="flex items-center gap-3 px-3 py-2.5 [&+&]:border-t [&+&]:border-[hsl(240_10%_12%)]">
+                <Avatar src={r.receiver_picture} name={r.receiver_name || r.receiver_email} size="w-11 h-11"
+                  textClass="text-[15px] font-bold text-white" className={AVATAR_BG} />
+                <span className="flex-1 min-w-0">
+                  <span className="block text-[14.5px] font-semibold truncate">{r.receiver_name || r.receiver_email}</span>
+                  <span className="block text-[12px] text-muted-foreground mt-0.5">Request sent</span>
+                </span>
+                <button type="button" disabled={actions.busy.has(r.id)} onClick={() => actions.cancelRequest(r)}
+                  className="h-[34px] px-3.5 rounded-xl text-[13px] font-semibold bg-secondary border border-border shrink-0 disabled:opacity-60 inline-flex items-center gap-1.5">
+                  {actions.busy.has(r.id) && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Cancel
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Friends tab
+// ---------------------------------------------------------------------------
+function FriendsTab({ loading, friends, events, onOpen, onFindPeople, onShare }) {
+  const next = useMemo(() => friendNextNights(events), [events]);
+  if (loading) return null;
+  if (!friends.length) {
+    return (
+      <HeroCard icon={Users} title="No friends yet" text="Add people from Activity, or share your profile link so they can add you.">
+        <GradButton onClick={onFindPeople}><UserPlus className="w-4 h-4" /> Find people</GradButton>
+        <DarkButton onClick={onShare}><Share className="w-4 h-4" /> Share my link</DarkButton>
+      </HeroCard>
+    );
+  }
+  const sorted = [...friends].sort((a, b) => String(a.name || a.email).localeCompare(String(b.name || b.email)));
+  return (
+    <section className="mt-6">
+      <div className={`${CARD} overflow-hidden`}>
+        {sorted.map((f) => {
+          const ev = next.get(String(f.email || "").toLowerCase());
+          return (
+            <button key={f.email} type="button" onClick={() => onOpen(f)}
+              className="w-full flex items-center gap-3 px-3 py-2.5 text-left [&+&]:border-t [&+&]:border-[hsl(240_10%_12%)] active:bg-secondary/40">
+              <Avatar src={f.picture} name={f.name || f.email} size="w-11 h-11" textClass="text-[15px] font-bold text-white" className={AVATAR_BG} />
+              <span className="flex-1 min-w-0">
+                <span className="block text-[14.5px] font-semibold truncate">{f.name || f.email}</span>
+                <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground mt-0.5 min-w-0">
+                  {ev ? (
+                    <>
+                      <span className="w-1.5 h-1.5 rounded-full bg-[hsl(160_70%_50%)] shrink-0" />
+                      <span className="truncate">Going to {ev.title}</span>
+                    </>
+                  ) : <span>Friend</span>}
+                </span>
+              </span>
+              <ChevronRight className="w-4 h-4 text-[hsl(240_8%_40%)] shrink-0" />
+            </button>
+          );
+        })}
       </div>
-      {children}
-    </div>
-  );
-}
-
-function Empty({ message }) {
-  return (
-    <div className="py-12 text-center">
-      <Users className="w-8 h-8 text-muted-foreground mx-auto mb-2" />
-      <p className="text-sm text-muted-foreground">{message}</p>
-    </div>
+    </section>
   );
 }

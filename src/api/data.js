@@ -1955,6 +1955,11 @@ const social = {
       .upsert({ dismissed_id: userId }, { onConflict: "user_id,dismissed_id", ignoreDuplicates: true });
     throwOn(error);
   },
+  async unhideSuggestion(userId) {
+    const { error } = await supabase
+      .from("friend_suggestion_dismissals").delete().eq("dismissed_id", userId);
+    throwOn(error);
+  },
 };
 
 // ---------------------------------------------------------------------------
