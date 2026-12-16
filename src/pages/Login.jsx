@@ -46,6 +46,8 @@ const CARD_GLASS =
 const BTN = "w-full h-[54px] rounded-2xl font-semibold text-[16px] flex items-center justify-center gap-2.5 transition-transform active:scale-[0.98] disabled:opacity-60 disabled:active:scale-100";
 const BTN_MAIN = `${BTN} text-white bg-[linear-gradient(135deg,hsl(270_90%_65%),hsl(295_85%_60%))] shadow-[0_0_0_1px_hsl(270_90%_75%/0.3),0_10px_30px_-8px_hsl(270_90%_60%/0.7)] animate-cta-glow motion-reduce:animate-none`;
 const BTN_DARK = `${BTN} bg-secondary border border-[hsl(240_10%_16%)]`;
+// The glows' clip box: as wide as the window and centred on the column.
+const GLOW_CLIP = "pointer-events-none absolute inset-y-0 left-1/2 w-screen -translate-x-1/2 overflow-hidden";
 const GRADIENT_TEXT = "bg-[linear-gradient(90deg,#c4a1ff,hsl(270_90%_65%)_40%,hsl(320_90%_62%))] bg-clip-text text-transparent";
 
 // Poster wall on the welcome screen: covers of DoorMan events (past ones too,
@@ -301,14 +303,21 @@ export default function Login() {
     return (
       <div className="fixed inset-0 overflow-y-auto overflow-x-hidden bg-background screen-scroll">
         <div className="screen-fill relative w-full max-w-[430px] mx-auto flex flex-col">
-          {/* Glows: plain radial gradients (cheaper than a CSS blur on phones),
-              clipped to the screen so the page never scrolls sideways. */}
-          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-            <div className="absolute w-[420px] h-[420px] -top-[130px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.5),transparent_65%)] animate-blob motion-reduce:animate-none" />
-            <div className="absolute w-[380px] h-[380px] top-[70px] -right-[190px] rounded-full bg-[radial-gradient(circle,hsl(320_90%_62%/0.32),transparent_65%)] animate-blob-reverse motion-reduce:animate-none" />
+          {/* Glows: plain radial gradients (cheaper than a CSS blur on phones).
+              Placed around the column but clipped to the window, not the
+              column: on a laptop the column is narrower than the window and a
+              glow cut at its edge shows as a straight line. */}
+          <div className={GLOW_CLIP} aria-hidden="true">
+            <div className="relative mx-auto max-w-[430px] h-full">
+              <div className="absolute w-[420px] h-[420px] -top-[130px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.5),transparent_65%)] animate-blob motion-reduce:animate-none" />
+              <div className="absolute w-[380px] h-[380px] top-[70px] -right-[190px] rounded-full bg-[radial-gradient(circle,hsl(320_90%_62%/0.32),transparent_65%)] animate-blob-reverse motion-reduce:animate-none" />
+            </div>
           </div>
 
           <div className="relative h-[285px] shrink-0 overflow-hidden">
+            {/* Wider than a phone, the column has edges: the posters fade out
+                into them (a mask, so the glows behind still show). */}
+            <div className="absolute inset-0 sm:[-webkit-mask-image:linear-gradient(90deg,transparent,#000_80px,#000_calc(100%_-_80px),transparent)] sm:[mask-image:linear-gradient(90deg,transparent,#000_80px,#000_calc(100%_-_80px),transparent)]">
             <div
               className="absolute -top-10 -left-20 -right-20 bottom-0 -rotate-[8deg] flex flex-col gap-3 pt-[30px] [-webkit-mask-image:linear-gradient(180deg,#000_45%,transparent_92%)] [mask-image:linear-gradient(180deg,#000_45%,transparent_92%)]"
               aria-hidden="true"
@@ -316,10 +325,8 @@ export default function Login() {
               <PosterRow order={[0, 1, 2, 3, 4, 5]} gradientOffset={0} className="animate-marquee" />
               <PosterRow order={[4, 5, 3, 0, 2, 1]} gradientOffset={3} className="animate-marquee-reverse" />
             </div>
+            </div>
             <div className="absolute inset-0 bg-[linear-gradient(180deg,rgb(5_5_8/0.9)_0%,rgb(5_5_8/0.55)_14%,rgb(5_5_8/0)_30%)]" aria-hidden="true" />
-            {/* Wider than a phone, the column has edges: fade the wall into them. */}
-            <div className="hidden sm:block absolute inset-y-0 left-0 w-20 bg-gradient-to-r from-background to-transparent" aria-hidden="true" />
-            <div className="hidden sm:block absolute inset-y-0 right-0 w-20 bg-gradient-to-l from-background to-transparent" aria-hidden="true" />
 
             <div className="absolute top-0 inset-x-0 z-[3] flex items-center gap-2.5 px-5 py-4">
               <img src="/logo-256.png" alt="" className="w-[46px] h-[46px] object-contain drop-shadow-[0_2px_8px_rgb(0_0_0/0.6)]" />
@@ -427,8 +434,10 @@ export default function Login() {
   return (
     <div className="fixed inset-0 overflow-y-auto overflow-x-hidden bg-background screen-scroll">
       <div className="screen-fill relative w-full max-w-[430px] mx-auto flex flex-col">
-        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-          <div className="absolute w-[420px] h-[420px] -top-[130px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.3),transparent_65%)] animate-blob motion-reduce:animate-none" />
+        <div className={GLOW_CLIP} aria-hidden="true">
+          <div className="relative mx-auto max-w-[430px] h-full">
+            <div className="absolute w-[420px] h-[420px] -top-[130px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.3),transparent_65%)] animate-blob motion-reduce:animate-none" />
+          </div>
         </div>
 
         <div className="relative z-[2] flex flex-col flex-1 px-[22px] pt-4 pb-7">
