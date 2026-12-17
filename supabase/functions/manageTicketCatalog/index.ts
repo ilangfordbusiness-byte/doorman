@@ -111,7 +111,8 @@ Deno.serve(async (req) => {
 
     if (action === 'update_tier') {
       if (!body.id) return json({ error: 'Missing tier id' }, 400);
-      // Editable fields: name, description, the remaining-count display flag, and sales_status —
+      // Editable fields: name, description, the remaining-count display flag,
+      // quantity (as a new total, or as `remaining`: tickets left), and sales_status —
       // a host can manually end a tier ('closed') or reopen it ('open')
       // regardless of how many tickets are left. 'closed' (not 'sold_out') is
       // used for manual ends so a later refund doesn't auto-reopen it.
@@ -142,6 +143,22 @@ Deno.serve(async (req) => {
           return json({ error: 'Invalid sales_status' }, 400);
         }
         patch.sales_status = body.sales_status;
+      }
+      if ('remaining' in body) {
+        // "Tickets left" instead of a new total: the host says how many should
+        // still be buyable and the total is worked out here from the live
+        // sold + reserved counts, so sales that land while the host is typing
+        // don't throw the number off. It replaces any quantity sent with it
+        // (the web app sends both, so an older deploy of this function still
+        // gets a total it understands).
+        const left = Number(body.remaining);
+        if (!Number.isInteger(left) || left < 0) {
+          return json({ error: 'Tickets left must be a whole number of 0 or more' }, 400);
+        }
+        const { data: cur } = await svc.from('ticket_tiers')
+          .select('sold, reserved').eq('id', body.id).eq('event_id', eventId).single();
+        if (!cur) return json({ error: 'Tier not found' }, 404);
+        body.quantity = Number(cur.sold ?? 0) + Number(cur.reserved ?? 0) + left;
       }
       if ('quantity' in body) {
         // Hosts can resize a live tier. It can never drop below what's already
