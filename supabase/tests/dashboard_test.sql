@@ -594,3 +594,84 @@ begin
   execute 'reset role';
   raise notice 'SOCIAL CHECKS PASSED';
 end $social$;
+
+-- ---------------------------------------------------------------------------
+-- Invites badge (20261220120000_upcoming_invite_count.sql): counts.eventInvites
+-- counts only 'invited' entries for published nights on today or later in the
+-- event's own zone. Past, cancelled and draft nights, and held tickets that
+-- are not 'invited', are left out. Then the activity feed
+-- (20261220130000_fix_activity_feed.sql).
+-- ---------------------------------------------------------------------------
+do $badge$
+declare
+  gst uuid := 'cccccccc-0000-4000-8000-0000000000b1';
+  hst uuid := 'cccccccc-0000-4000-8000-0000000000b2';
+  v_today date := (now() at time zone 'Europe/London')::date;
+  ev_up uuid; ev_far uuid; ev_past uuid; ev_cxl uuid; ev_draft uuid; ev_held uuid;
+  r jsonb;
+begin
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
+                          email_confirmed_at, raw_app_meta_data, raw_user_meta_data,
+                          created_at, updated_at)
+  select '00000000-0000-0000-0000-000000000000', u.id, 'authenticated', 'authenticated',
+         u.mail, '', now(), '{}', json_build_object('full_name', u.nm)::jsonb, now(), now()
+  from (values (gst, 'gst@badge.dev', 'Badge Guest'), (hst, 'hst@badge.dev', 'Badge Host')) as u(id, mail, nm);
+
+  insert into public.events (host_id, title, date, start_time, status)
+    values (hst, 'Badge Upcoming', v_today + 2, '22:00', 'published') returning id into ev_up;
+  -- Today on a clock 12 hours behind UTC: still upcoming there even when the
+  -- date has already moved on in London.
+  insert into public.events (host_id, title, date, start_time, timezone, status)
+    values (hst, 'Badge Late Zone', (now() at time zone 'Etc/GMT+12')::date, '22:00', 'Etc/GMT+12', 'published')
+    returning id into ev_far;
+  insert into public.events (host_id, title, date, start_time, status)
+    values (hst, 'Badge Past', v_today - 9, '22:00', 'published') returning id into ev_past;
+  insert into public.events (host_id, title, date, start_time, status)
+    values (hst, 'Badge Cancelled', v_today + 3, '22:00', 'cancelled') returning id into ev_cxl;
+  insert into public.events (host_id, title, date, start_time, status)
+    values (hst, 'Badge Draft', v_today + 4, '22:00', 'draft') returning id into ev_draft;
+  insert into public.events (host_id, title, date, start_time, status)
+    values (hst, 'Badge Held', v_today + 5, '22:00', 'published') returning id into ev_held;
+
+  insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source, created_by)
+  select e, gst, 'gst@badge.dev', s, 'manual', hst
+  from (values (ev_up, 'invited'), (ev_far, 'invited'), (ev_past, 'invited'),
+               (ev_cxl, 'invited'), (ev_draft, 'invited'), (ev_held, 'approved')) as v(e, s);
+
+  perform pg_temp.impersonate(gst, 'gst@badge.dev');
+  r := public.get_notifications();
+  if (r -> 'counts' ->> 'eventInvites')::int <> 2 then
+    raise exception 'FAIL: invites badge should count only upcoming published invites (2), got %', r -> 'counts';
+  end if;
+  perform pg_temp.ok('notifications: invites badge leaves out past, cancelled and draft nights');
+
+  -- Activity feed (20261220130000_fix_activity_feed.sql): it failed for every
+  -- signed-in caller before. Friends now, and the host has a public night
+  -- coming up: the feed has the new friendship and the hosted night, and
+  -- pages.
+  execute 'reset role';
+  insert into public.friend_requests (sender_id, receiver_id, status) values (gst, hst, 'accepted');
+  update public.events set is_public = true where id = ev_up;
+
+  perform pg_temp.impersonate(gst, 'gst@badge.dev');
+  r := public.get_activity_feed(0, 20);
+  if (r ->> 'total')::int <> 2
+     or not exists (select 1 from jsonb_array_elements(r -> 'items') i
+                    where i ->> 'type' = 'friend_hosting' and i -> 'event' ->> 'id' = ev_up::text
+                      and i -> 'actors' -> 0 ->> 'name' = 'Badge Host')
+     or not exists (select 1 from jsonb_array_elements(r -> 'items') i
+                    where i ->> 'type' = 'friend_added' and i -> 'actors' -> 0 ->> 'email' = 'hst@badge.dev') then
+    raise exception 'FAIL: activity feed wrong: %', r;
+  end if;
+  r := public.get_activity_feed(0, 1);
+  if jsonb_array_length(r -> 'items') <> 1 or not (r ->> 'hasMore')::boolean or (r ->> 'total')::int <> 2 then
+    raise exception 'FAIL: activity feed paging wrong: %', r;
+  end if;
+  r := public.get_activity_feed(1, 1);
+  if jsonb_array_length(r -> 'items') <> 1 or (r ->> 'hasMore')::boolean then
+    raise exception 'FAIL: activity feed second page wrong: %', r;
+  end if;
+  perform pg_temp.ok('activity feed: friend hosting and new friendship, with paging');
+
+  execute 'reset role';
+end $badge$;
