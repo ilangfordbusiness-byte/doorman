@@ -6,6 +6,7 @@ import { Users, Lock, Loader2 } from "lucide-react";
 import CountUp from "@/components/CountUp";
 import { Button } from "@/components/ui/button";
 import AttendeeList from "./AttendeeList";
+import Avatar from "./Avatar";
 import AttendeesModal from "./AttendeesModal";
 import AttendeeSearchInput from "./AttendeeSearchInput";
 import { useAllAttendees } from "@/hooks/useAllAttendees";
@@ -16,9 +17,11 @@ const PREVIEW = 10;
 // Served by the get_event_attendees RPC (client RLS only exposes your own
 // entry). Shows a 10-person preview; "View all" opens the full list. Typing in
 // the search box loads the complete list once and filters it inline.
-export default function WhoIsGoing({ eventId, myEmail, visibility = "show_names", unlocked = false, anon = false, onPrompt }) {
+export default function WhoIsGoing({ eventId, myEmail, visibility = "show_names", unlocked = false, anon = false, paid = true, onPrompt }) {
   const { data: me } = useCurrentUser();
   const [preview, setPreview] = useState([]);
+  // No ticket: the RPC sends up to 3 people going, most relevant first.
+  const [teaser, setTeaser] = useState([]);
   const [goingCount, setGoingCount] = useState(0);
   const [friends, setFriends] = useState([]);
   const [sentSet, setSentSet] = useState(new Set());
@@ -49,6 +52,7 @@ export default function WhoIsGoing({ eventId, myEmail, visibility = "show_names"
         ]);
         const d = res.data || {};
         setPreview(d.attendees || []);
+        setTeaser(d.preview || []);
         setGoingCount(Number(d.going_count || 0));
         setFriends([
           ...sent.filter((r) => r.status === "accepted").map((r) => ({ email: r.receiver_email, name: r.receiver_name, picture: r.receiver_picture })),
@@ -143,8 +147,19 @@ export default function WhoIsGoing({ eventId, myEmail, visibility = "show_names"
     );
   }
 
+  // show_names, no ticket: the count, up to 3 people going (friends, then
+  // friends in common, then past nights together, then anyone), and the rest
+  // locked until they get a ticket.
+  if (preview.length === 0 && !unlocked && goingCount > 0) {
+    return (
+      <NoTicketPreview people={teaser} goingCount={goingCount} paid={paid}
+        myEmail={myEmail} friends={friends} sentSet={sentSet} onSend={sendRequest} />
+    );
+  }
+
   // show_names: the RPC returns names only to attendees/staff. Empty → teaser.
   if (preview.length === 0) {
+    if (!unlocked) return null;
     return (
       <div>
         <div className="flex items-center gap-2 mb-3">
@@ -195,6 +210,58 @@ export default function WhoIsGoing({ eventId, myEmail, visibility = "show_names"
           initialQuery={query}
           onClose={() => setShowAll(false)}
         />
+      )}
+    </div>
+  );
+}
+
+function firstName(name) {
+  return String(name || "").trim().split(/\s+/)[0] || "";
+}
+
+// "Maya, Leo and 212 others are going": friends by name first, then anyone
+// the viewer knows; with no one they know, only the number.
+function goingLine(people, goingCount) {
+  const known = people.filter((p) => p.reason);
+  const friends = known.filter((p) => p.reason === "friend");
+  const named = (friends.length >= 2 ? friends : known).slice(0, 2).map((p) => firstName(p.name)).filter(Boolean);
+  if (named.length === 0) return `${goingCount} ${goingCount === 1 ? "person is" : "people are"} going`;
+  const others = goingCount - named.length;
+  const who = named.join(named.length === 2 && others === 0 ? " and " : ", ");
+  if (others <= 0) return `${who} ${named.length === 1 ? "is" : "are"} going`;
+  return `${who} and ${others} other${others === 1 ? "" : "s"} are going`;
+}
+
+function NoTicketPreview({ people, goingCount, paid, myEmail, friends, sentSet, onSend }) {
+  const more = goingCount - people.length;
+  return (
+    <div>
+      <div className="flex items-center gap-2 mb-3">
+        <Users className="w-4 h-4 text-muted-foreground" />
+        <h3 className="font-heading font-semibold text-sm">Who's Going (<CountUp value={goingCount} />)</h3>
+      </div>
+      {people.length > 0 && (
+        <>
+          <div className="flex items-center gap-3 mb-3">
+            <div className="flex -space-x-2">
+              {people.map((p) => (
+                <span key={p.email} className="rounded-full border-2 border-card">
+                  <Avatar src={p.avatar_url} name={p.name || p.email} size="w-9 h-9" textClass="text-xs" />
+                </span>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground leading-snug">{goingLine(people, goingCount)}</p>
+          </div>
+          <AttendeeList attendees={people} myEmail={myEmail} friends={friends} sentSet={sentSet} onSend={onSend} />
+        </>
+      )}
+      {more > 0 && (
+        <div className="mt-3 bg-secondary/40 rounded-xl px-4 py-3 border border-border/50 flex items-center gap-2">
+          <Lock className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+          <p className="text-xs text-muted-foreground">
+            {people.length > 0 ? `+${more} more · ` : ""}{paid ? "get a ticket to see everyone" : "join to see everyone"}
+          </p>
+        </div>
       )}
     </div>
   );

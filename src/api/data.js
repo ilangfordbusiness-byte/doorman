@@ -1488,6 +1488,10 @@ const functions = {
         if (Array.isArray(res.data?.attendees)) {
           res.data.attendees = res.data.attendees.filter((a) => !isBlockedEmail(sets, a?.email));
         }
+        // No ticket: up to 3 people going, the most relevant first (SQL).
+        if (Array.isArray(res.data?.preview)) {
+          res.data.preview = res.data.preview.filter((a) => !isBlockedEmail(sets, a?.email));
+        }
         return res;
       }
       // People you may know, each with a reason (mutual / going / night /

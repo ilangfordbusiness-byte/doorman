@@ -591,6 +591,61 @@ begin
   end if;
   perform pg_temp.ok('discover: private invites included, others, past and blocked hosts left out, sold out flagged');
 
+  -- ---- Who's going without a ticket (20261221120000_whos_going_preview.sql) ----
+  -- wes holds no ticket for Social Up. vic is his friend; uma and dis are
+  -- friends of vic (one in common each); xan and pen are strangers; ban is banned.
+  perform pg_temp.impersonate(wes, 'wes@social.dev');
+  r := public.get_event_attendees(ev_up, 0, 10);
+  if not (r ->> 'locked')::boolean or jsonb_array_length(r -> 'attendees') <> 0
+     or (r ->> 'going_count')::int <> 6 or jsonb_array_length(r -> 'preview') <> 3 then
+    raise exception 'FAIL: no-ticket answer wrong: %', r;
+  end if;
+  if r -> 'preview' -> 0 ->> 'email' <> 'vic@social.dev' or r -> 'preview' -> 0 ->> 'reason' <> 'friend'
+     or r -> 'preview' -> 1 ->> 'reason' <> 'mutual' or r -> 'preview' -> 2 ->> 'reason' <> 'mutual'
+     or (r -> 'preview' -> 1 ->> 'mutual')::int <> 1 or r -> 'preview' -> 1 -> 'via' ->> 0 <> 'Vic Social'
+     or not jsonb_path_exists(r -> 'preview', '$[*] ? (@.email == "uma@social.dev")')
+     or not jsonb_path_exists(r -> 'preview', '$[*] ? (@.email == "dis@social.dev")') then
+    raise exception 'FAIL: no-ticket preview order or reasons wrong: %', r -> 'preview';
+  end if;
+  -- hid knows nobody going: still three people, with no reason.
+  perform pg_temp.impersonate(hid, 'hid@social.dev');
+  r := public.get_event_attendees(ev_up, 0, 10);
+  if jsonb_array_length(r -> 'preview') <> 3
+     or jsonb_path_exists(r -> 'preview', '$[*] ? (@.reason != null)')
+     or jsonb_path_exists(r -> 'preview', '$[*] ? (@.email == "ban@social.dev")') then
+    raise exception 'FAIL: knows-nobody preview wrong: %', r -> 'preview';
+  end if;
+  perform pg_temp.ok('who''s going, no ticket: count, then a friend, a friend in common, then anyone; rest locked');
+
+  -- blk blocked uma: she is never in blk's preview.
+  perform pg_temp.impersonate(blk, 'blk@social.dev');
+  r := public.get_event_attendees(ev_up, 0, 10);
+  if jsonb_path_exists(r -> 'preview', '$[*] ? (@.email == "uma@social.dev" || @.email == "ban@social.dev")')
+     or r -> 'preview' -> 0 ->> 'email' <> 'vic@social.dev' then
+    raise exception 'FAIL: blocked or banned person previewed: %', r -> 'preview';
+  end if;
+  -- yas was checked in at Social Past with uma.
+  perform pg_temp.impersonate(yas, 'yas@social.dev');
+  r := public.get_event_attendees(ev_up, 0, 10);
+  if r -> 'preview' -> 0 ->> 'email' <> 'uma@social.dev' or r -> 'preview' -> 0 ->> 'reason' <> 'night'
+     or r -> 'preview' -> 0 ->> 'night' <> 'Social Past' then
+    raise exception 'FAIL: past night together not ranked first: %', r -> 'preview';
+  end if;
+  perform pg_temp.ok('who''s going, no ticket: blocks and banned left out; a past night together counts');
+
+  -- Count only gives the number and no names; a ticket holder still gets the list.
+  perform pg_temp.impersonate(wes, 'wes@social.dev');
+  r := public.get_event_attendees(ev_hidden, 0, 10);
+  if r ? 'preview' or jsonb_array_length(r -> 'attendees') <> 0 or (r ->> 'going_count')::int <> 3 then
+    raise exception 'FAIL: count only leaks names: %', r;
+  end if;
+  perform pg_temp.impersonate(uma, 'uma@social.dev');
+  r := public.get_event_attendees(ev_up, 0, 10);
+  if r ? 'locked' or jsonb_array_length(r -> 'attendees') < 4 then
+    raise exception 'FAIL: ticket holder lost the full list: %', r;
+  end if;
+  perform pg_temp.ok('who''s going: count only unchanged; ticket holders keep the full list');
+
   execute 'reset role';
   raise notice 'SOCIAL CHECKS PASSED';
 end $social$;
