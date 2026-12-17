@@ -1,8 +1,7 @@
 import { currencySymbol } from "@/lib/money";
-import { useState, useEffect } from "react";
+import { Suspense, lazy, useState, useEffect } from "react";
 import ShimmerText from "../components/ShimmerText";
 import LoadingSpinner from "../components/LoadingSpinner";
-import { normalizePhone } from "@/lib/phone";
 import { isEmail } from "@/lib/accountLink";
 import { isOwnEntry } from "@/lib/ownEntry";
 import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -33,13 +32,17 @@ import { withPreviewVersion } from "@/lib/appUrl";
 import { eventShareUrl, isShortUrl } from "@/lib/shortLinks";
 import { SignedOutTopBar, SignupBar } from "@/components/SignedOutPreview";
 import { queryClientInstance } from "@/lib/query-client";
-import HostEventView from "@/components/HostEventView";
 import EventCountdownCard from "@/components/EventCountdownCard";
 import SocialLinks from "@/components/profile/SocialLinks";
 import { coverStyleFor } from "@/lib/eventCover";
 import { downloadIcs, googleCalendarUrl, mapsUrl, eventSpan, isIOS } from "@/lib/calendar";
 import { eventLongDate, eventTimeRange, longDateTime, time12 } from "@/lib/eventDates";
 import { loadPixel, trackPixel, captureMetaClick } from "@/lib/metaPixel";
+
+// The host's view of their own event. Guests (most visitors, many signed
+// out from a shared link) never see it, so it loads only for hosts: it brings
+// moment and the phone library with it.
+const HostEventView = lazy(() => import("@/components/HostEventView"));
 
 async function loadEvent(id, authed, inviteCode) {
   // Signed-out visitors get a read-only preview (see below); signed-in users
@@ -314,6 +317,8 @@ export default function EventDetails() {
     if (!val) return;
     if (/^[\+\d][\d\s\-().]{5,}$/.test(val)) {
       // Keep the number, then ask for the email it belongs with.
+      // Loaded here: the phone library (~37 KB) is for hosts only.
+      const { normalizePhone } = await import("@/lib/phone");
       setNewStaffPhone(normalizePhone(val));
       setNewStaffEmail("");
       return;
@@ -427,17 +432,19 @@ export default function EventDetails() {
 
   if (canManage && !guestView) {
     return (
-      <HostEventView
-        event={event} id={id} user={user} stats={stats} staff={staff}
-        isHost={isHost} isCoHost={isCoHost} stripeActive={stripeActive}
-        publishing={publishing} onPublish={handlePublish} onShare={handleShare} copied={copied}
-        newStaffEmail={newStaffEmail} setNewStaffEmail={setNewStaffEmail} addingStaff={addingStaff}
-        onAddStaff={handleAddStaff} onRemoveStaff={handleRemoveStaff}
-        newStaffPhone={newStaffPhone} onClearStaffPhone={() => setNewStaffPhone("")}
-        onSetStaffEmail={handleSetStaffEmail}
-        onGuestView={() => { setGuestView(true); window.scrollTo(0, 0); }}
-        onUpdated={() => queryClient.invalidateQueries(["event", id])}
-      />
+      <Suspense fallback={<LoadingSpinner fullScreen />}>
+        <HostEventView
+          event={event} id={id} user={user} stats={stats} staff={staff}
+          isHost={isHost} isCoHost={isCoHost} stripeActive={stripeActive}
+          publishing={publishing} onPublish={handlePublish} onShare={handleShare} copied={copied}
+          newStaffEmail={newStaffEmail} setNewStaffEmail={setNewStaffEmail} addingStaff={addingStaff}
+          onAddStaff={handleAddStaff} onRemoveStaff={handleRemoveStaff}
+          newStaffPhone={newStaffPhone} onClearStaffPhone={() => setNewStaffPhone("")}
+          onSetStaffEmail={handleSetStaffEmail}
+          onGuestView={() => { setGuestView(true); window.scrollTo(0, 0); }}
+          onUpdated={() => queryClient.invalidateQueries(["event", id])}
+        />
+      </Suspense>
     );
   }
 

@@ -34,6 +34,27 @@ export function shortDate(date) {
   return d ? `${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}` : "";
 }
 
+// "5 minutes ago", "an hour ago", "3 days ago": moment's fromNow wording
+// and thresholds, without loading moment (61 KB) on Discover and Activity.
+export function timeAgo(ts, now = new Date()) {
+  const then = new Date(ts).getTime();
+  if (!Number.isFinite(then)) return "";
+  const sec = Math.max(0, (now.getTime() - then) / 1000);
+  const min = sec / 60, hr = min / 60, day = hr / 24;
+  const n = (v) => Math.round(v);
+  if (sec < 45) return "a few seconds ago";
+  if (sec < 90) return "a minute ago";
+  if (min < 45) return `${n(min)} minutes ago`;
+  if (min < 90) return "an hour ago";
+  if (hr < 22) return `${n(hr)} hours ago`;
+  if (hr < 36) return "a day ago";
+  if (day < 26) return `${n(day)} days ago`;
+  if (day < 45) return "a month ago";
+  if (day < 320) return `${n(day / 30.4)} months ago`;
+  if (day < 548) return "a year ago";
+  return `${n(day / 365)} years ago`;
+}
+
 export function firstName(name) {
   return String(name || "").trim().split(/\s+/)[0] || "";
 }

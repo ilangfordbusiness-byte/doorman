@@ -88,6 +88,15 @@ src/
     doorLinkCapture.js  First import of main.jsx, imports nothing: moves a door
                      scanner link's token from the URL fragment (/scan#token) to
                      localStorage before any other module can read the URL
+    startup.js       When the app opens with a saved session, starts the page's
+                     code and data (notifications, the page's main query) at the
+                     same time as the profile load, not after it; warms the main
+                     tabs' code once signed in. Uses the query objects the hooks
+                     export (notificationsQuery, discoverFeedQuery, ...), so the
+                     page finds the data in the cache
+    money.js         Price formatting for every page. Keep it free of the phone
+                     library (~37 KB gzipped); the host's default currency, which
+                     reads their phone's country, is in hostCurrency.js
   utils/index.ts     createPageUrl helper
   App.jsx            Router, auth gate, lazy-loaded routes
   main.jsx           Entry point

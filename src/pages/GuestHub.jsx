@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search, X, Home, Calendar, Gift, Send, Mail, Compass, History, Check } from "lucide-react";
@@ -7,18 +7,23 @@ import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { useNotifications } from "@/hooks/useNotifications";
 import { useFriendsData } from "@/hooks/useFriendsData";
 import { useDiscoverFeed } from "@/hooks/useDiscoverFeed";
+import { friendSuggestionsQuery } from "@/hooks/useFriendSuggestions";
 import { useFriendActions } from "@/hooks/useFriendActions";
 import { useShareProfile } from "@/hooks/useShareProfile";
 import { useToast } from "@/components/ui/use-toast";
 import { isNative, pushPermission } from "@/lib/native";
 import { splitFeed, daysFromToday, dayLabel, ENTRY_TAG } from "@/lib/social";
-import PhonePrompt from "@/components/PhonePrompt";
-import SuggestionProfile from "@/components/SuggestionProfile";
 import {
   PageHeader, IconButton, SegTabs, SectionHead, EventRow, SlimNote, HeroCard, GradButton, Poster, CARD, GRAD_BTN,
 } from "@/components/social/parts";
 import { NextNightCard, FriendsNudge, HostingCard } from "@/components/social/cards";
 import PeopleYouMayKnow from "@/components/social/PeopleYouMayKnow";
+
+// Loaded only when shown: the phone prompt pulls in the phone library
+// (~37 KB gzipped) and the profile sheet opens on a tap. Discover itself
+// doesn't wait for either.
+const PhonePrompt = lazy(() => import("@/components/PhonePrompt"));
+const SuggestionProfile = lazy(() => import("@/components/SuggestionProfile"));
 
 // Discover (bottom nav). Three tabs:
 //   discover   what's on: your next night, then every upcoming night. Built
@@ -129,6 +134,12 @@ function DiscoverTab({ feed, split, searchOpen, query, setQuery, onShowInvites }
   const share = useShareProfile();
   const [viewing, setViewing] = useState(null);
   const [alertsOn, setAlertsOn] = useState(false);
+  // People you may know shows under the nights, so it used to ask only once
+  // the nights had loaded. Ask now, alongside them (one shared cache).
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    queryClient.prefetchInfiniteQuery(friendSuggestionsQuery()).catch(() => {});
+  }, [queryClient]);
   useEffect(() => {
     if (!isNative()) return;
     pushPermission().then((p) => setAlertsOn(p === "granted")).catch(() => {});
@@ -215,9 +226,11 @@ function DiscoverTab({ feed, split, searchOpen, query, setQuery, onShowInvites }
       )}
       {body}
       {viewing && (
-        <SuggestionProfile user={viewing} myEmail={fd?.me?.email} myFriends={friends}
-          sent={sentSet.has(viewing.email)} onSend={() => { sendRequest(viewing); setViewing(null); }}
-          onClose={() => setViewing(null)} />
+        <Suspense fallback={null}>
+          <SuggestionProfile user={viewing} myEmail={fd?.me?.email} myFriends={friends}
+            sent={sentSet.has(viewing.email)} onSend={() => { sendRequest(viewing); setViewing(null); }}
+            onClose={() => setViewing(null)} />
+        </Suspense>
       )}
     </>
   );
@@ -273,7 +286,9 @@ function InvitesTab({ dashboard, events, me, onDiscover }) {
     <>
       {!me?.phone && (
         <div className="mt-4">
-          <PhonePrompt onSaved={() => { queryClient.invalidateQueries({ queryKey: ["currentUser"] }); queryClient.invalidateQueries({ queryKey: ["guestDashboard"] }); }} />
+          <Suspense fallback={null}>
+            <PhonePrompt onSaved={() => { queryClient.invalidateQueries({ queryKey: ["currentUser"] }); queryClient.invalidateQueries({ queryKey: ["guestDashboard"] }); }} />
+          </Suspense>
         </div>
       )}
       {dashboard.isLoading ? <RowsSkeleton count={2} />

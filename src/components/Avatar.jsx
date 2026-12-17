@@ -31,10 +31,12 @@ export default function Avatar({ src, name = "?", size = "w-10 h-10", rounded = 
       {showImg ? (
         canEnlarge ? (
           <button type="button" onClick={() => setZoomed(true)} aria-label="View photo" className="w-full h-full cursor-zoom-in">
-            <img src={src} alt={name} className="w-full h-full object-cover" onError={() => setBroken(true)} />
+            <img src={src} alt={name} loading="lazy" decoding="async" className="w-full h-full object-cover" onError={() => setBroken(true)} />
           </button>
         ) : (
-          <img src={src} alt={name} className="w-full h-full object-cover" onError={() => setBroken(true)} />
+          // Lazy: in long lists (friends, people you may know) photos below
+          // the screen load only when scrolled to.
+          <img src={src} alt={name} loading="lazy" decoding="async" className="w-full h-full object-cover" onError={() => setBroken(true)} />
         )
       ) : (
         <span className={cn("font-bold text-primary font-heading", textClass)}>{initial}</span>

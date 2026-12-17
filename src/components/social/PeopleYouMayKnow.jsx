@@ -1,14 +1,14 @@
 import { useState } from "react";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { Users, Ticket, Moon, MapPin, UserPlus, X, Loader2 } from "lucide-react";
 import { api } from "@/api/data";
 import Avatar from "@/components/Avatar";
 import { useToast } from "@/components/ui/use-toast";
 import { reasonText, firstName } from "@/lib/social";
+import { useFriendSuggestions, SUGGESTIONS_PAGE } from "@/hooks/useFriendSuggestions";
 import { Link } from "react-router-dom";
 import { CARD, GRAD_BTN, SectionHead } from "./parts";
 
-const PAGE = 10;
 const ICON = { mutual: Users, going: Ticket, night: Moon, city: MapPin };
 const FILTERS = [
   { id: "mutual", label: "Mutual friends" },
@@ -17,7 +17,8 @@ const FILTERS = [
   { id: "city", label: "Near you" },
 ];
 
-// People you may know (get_friend_suggestions), ten at a time.
+// People you may know (get_friend_suggestions), ten at a time. Every list
+// shares the same cached pages (useFriendSuggestions).
 // limit: show only the first `limit` people, with no filters, paging or hide
 // (the short versions on Discover). sentSet: emails with a pending request.
 // title: a heading over the list (with the total, or a See all link when
@@ -28,18 +29,7 @@ export default function PeopleYouMayKnow({ sentSet, onAdd, onOpen, busy = new Se
   const [reason, setReason] = useState(null);
   const [sentLocal, setSentLocal] = useState(() => new Set());
 
-  const query = useInfiniteQuery({
-    queryKey: ["friendSuggestions", reason],
-    queryFn: async ({ pageParam = 0 }) => {
-      const res = await api.functions.invoke("getFriendSuggestions", { offset: pageParam, limit: limit || PAGE, reason });
-      return res.data;
-    },
-    initialPageParam: 0,
-    // The next page starts after the people still loaded, so hiding someone
-    // (who then drops out on the server too) never skips the next person.
-    getNextPageParam: (last, all) => (last?.hasMore ? all.reduce((n, p) => n + (p?.items?.length ?? 0), 0) : undefined),
-    staleTime: 5 * 60 * 1000,
-  });
+  const query = useFriendSuggestions(reason);
 
   const pages = query.data?.pages ?? [];
   const people = pages.flatMap((p) => p?.items ?? []);
@@ -177,7 +167,7 @@ export default function PeopleYouMayKnow({ sentSet, onAdd, onOpen, busy = new Se
         {!limit && query.hasNextPage && (
           <button type="button" onClick={() => query.fetchNextPage()} disabled={query.isFetchingNextPage}
             className="w-full py-3.5 border-t border-[hsl(240_10%_12%)] text-[13px] font-semibold text-[hsl(270_90%_75%)] inline-flex items-center justify-center gap-2">
-            {query.isFetchingNextPage ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading</> : `Show ${Math.min(PAGE, total - people.length)} more`}
+            {query.isFetchingNextPage ? <><Loader2 className="w-4 h-4 animate-spin" /> Loading</> : `Show ${Math.min(SUGGESTIONS_PAGE, total - people.length)} more`}
           </button>
         )}
       </div>

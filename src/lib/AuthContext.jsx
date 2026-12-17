@@ -2,6 +2,7 @@ import React, { createContext, useState, useContext, useEffect } from 'react';
 import { supabase } from '@/api/client';
 import { api } from '@/api/data';
 import { queryClientInstance } from '@/lib/query-client';
+import { startPageWork } from '@/lib/startup';
 
 // The profile loaded here also seeds useCurrentUser's cache, so pages don't
 // fetch it again right after the app opens (it was fetched up to 3x in a row).
@@ -48,7 +49,12 @@ export const AuthProvider = ({ children }) => {
       if (mounted) setIsLoadingAuth(false);
     }
 
-    supabase.auth.getSession().then(({ data }) => loadSession(data.session));
+    supabase.auth.getSession().then(({ data }) => {
+      // Start the page's code and data now, alongside the profile load below
+      // (only when the app opens; later sign-ins start from the Login page).
+      if (data.session) startPageWork();
+      loadSession(data.session);
+    });
 
     const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'USER_UPDATED'

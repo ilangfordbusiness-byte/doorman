@@ -17,6 +17,7 @@ import GetAppBanner from './components/GetAppBanner';
 import { stashRefFromUrl } from '@/lib/promoterRef';
 import { usePasswordRequired } from '@/hooks/usePasswordRequired';
 import ChoosePassword from '@/components/ChoosePassword';
+import { warmMainPages } from '@/lib/startup';
 
 // Capture a promoter ?ref= before the auth gate decides what to render, so
 // attribution survives sign-up flows that never mount EventDetails.
@@ -92,6 +93,13 @@ const AuthenticatedApp = () => {
   useEffect(() => {
     if (!isLoadingAuth) hideSplash();
   }, [isLoadingAuth]);
+  // Once signed in and the first page has had a moment, fetch the code of the
+  // other main pages so the first tap on a tab doesn't wait for it.
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    const t = setTimeout(warmMainPages, 2500);
+    return () => clearTimeout(t);
+  }, [isAuthenticated]);
 
   // Public pages, reachable with no session (Google's consent screen links here).
   if (pathname === '/privacy') {

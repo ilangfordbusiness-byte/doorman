@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import Avatar from "./Avatar";
-import SuggestionProfile from "./SuggestionProfile";
+
+// Opens on a tap; loaded then, so the event page doesn't wait for it.
+const SuggestionProfile = lazy(() => import("./SuggestionProfile"));
 
 // Clickable attendee rows. Tapping a row opens the person's profile
 // (SuggestionProfile — enlargeable photo, Instagram, mutual friends, Add
@@ -29,14 +31,16 @@ export default function AttendeeList({ attendees, myEmail, friends = [], sentSet
       ))}
 
       {viewing && (
-        <SuggestionProfile
-          user={{ email: viewing.email, full_name: viewing.name, profile_picture: viewing.avatar_url, instagram: viewing.instagram, snapchat: viewing.snapchat }}
-          myEmail={myEmail}
-          myFriends={friends}
-          sent={sentSet.has(viewing.email) || friends.some((f) => f.email === viewing.email)}
-          onSend={onSend ? () => { onSend({ email: viewing.email, full_name: viewing.name, profile_picture: viewing.avatar_url }); setViewing(null); } : undefined}
-          onClose={() => setViewing(null)}
-        />
+        <Suspense fallback={null}>
+          <SuggestionProfile
+            user={{ email: viewing.email, full_name: viewing.name, profile_picture: viewing.avatar_url, instagram: viewing.instagram, snapchat: viewing.snapchat }}
+            myEmail={myEmail}
+            myFriends={friends}
+            sent={sentSet.has(viewing.email) || friends.some((f) => f.email === viewing.email)}
+            onSend={onSend ? () => { onSend({ email: viewing.email, full_name: viewing.name, profile_picture: viewing.avatar_url }); setViewing(null); } : undefined}
+            onClose={() => setViewing(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

@@ -1,10 +1,12 @@
-import { useState, useEffect, useRef } from "react";
+import { Suspense, lazy, useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/api/data";
 import { Search, UserPlus, UserCheck, Building2, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import Avatar from "./Avatar";
-import SuggestionProfile from "./SuggestionProfile";
+
+// Opens on a tap; loaded then.
+const SuggestionProfile = lazy(() => import("./SuggestionProfile"));
 
 // Search every user with an account (by name or Instagram handle), see
 // mutual-friend counts, tap a result to open their profile, and send friend
@@ -159,14 +161,16 @@ export default function FriendsSearch({ me, friendEmails, sentSet, onSend, frien
       })}
 
       {viewing && (
-        <SuggestionProfile
-          user={viewing}
-          myEmail={me?.email}
-          myFriends={friends}
-          sent={sentSet.has(viewing.email) || friendEmails.has(viewing.email)}
-          onSend={() => { handleSend(viewing); setViewing(null); }}
-          onClose={() => setViewing(null)}
-        />
+        <Suspense fallback={null}>
+          <SuggestionProfile
+            user={viewing}
+            myEmail={me?.email}
+            myFriends={friends}
+            sent={sentSet.has(viewing.email) || friendEmails.has(viewing.email)}
+            onSend={() => { handleSend(viewing); setViewing(null); }}
+            onClose={() => setViewing(null)}
+          />
+        </Suspense>
       )}
     </div>
   );
