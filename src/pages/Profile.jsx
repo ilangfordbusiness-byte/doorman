@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import moment from "moment";
 import {
   ArrowLeftRight, Ban, Building2, Camera, ChevronRight, Disc3, Ghost, Image as ImageIcon, Instagram,
   ListChecks, LogOut, MapPin, Megaphone, Mic2, Pencil, Plus, Share, Shield, Ticket, UserPlus, UserRound, Users,
@@ -61,7 +60,8 @@ async function loadNights(me) {
     guestEvents.push(...await api.entities.Event.filter({ id: { $in: ids.slice(i, i + 100) } }));
   }
 
-  const today = moment().format("YYYY-MM-DD");
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   const nights = [];
   for (const event of [...hosted, ...guestEvents]) {
     if (!event?.date || ["draft", "cancelled"].includes(event.status)) continue;
@@ -281,7 +281,10 @@ export default function Profile() {
 
   const instagram = String(user.instagram || "").replace(/^@+/, "");
   const snapchat = String(user.snapchat || "").replace(/^@+/, "");
-  const joined = user.created_date ? moment(user.created_date) : null;
+  // "Dec 2026" (en-US short months match moment's: "Sep", not "Sept").
+  const joinedAt = user.created_date ? new Date(user.created_date) : null;
+  const joined = joinedAt && !Number.isNaN(joinedAt.getTime())
+    ? joinedAt.toLocaleDateString("en-US", { month: "short", year: "numeric" }) : null;
   const friends = (friendsData?.friends ?? []).filter((f) => !isDeletedAccount(f.email));
   const going = home?.event && home?.friendsGoing?.length ? goingLine(home.friendsGoing, home.event.title) : null;
   const nights = nightsQuery.data?.nights ?? [];
@@ -374,7 +377,7 @@ export default function Profile() {
             <p className="mt-1.5 text-sm text-muted-foreground flex items-center justify-center gap-1.5 flex-wrap">
               {user.location && <><MapPin className="w-3.5 h-3.5" /><span>{user.location}</span></>}
               {user.location && joined && <span aria-hidden="true">·</span>}
-              {joined && <span>on DoorMan since {joined.format("MMM YYYY")}</span>}
+              {joined && <span>on DoorMan since {joined}</span>}
             </p>
           )}
 

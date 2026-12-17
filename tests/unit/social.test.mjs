@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   daysFromToday, dayLabel, shortDate, friendsLine, goingSentence, mayKnowLine,
-  reasonText, splitFeed, friendNextNights,
+  reasonText, splitFeed, friendNextNights, timeAgo,
 } from "../../src/lib/social.js";
 
 const NOW = new Date("2026-12-16T21:30:00"); // a Wednesday evening
@@ -69,4 +69,22 @@ test("friendNextNights keeps each friend's soonest night", () => {
   ]);
   assert.equal(m.get("ella@x.dev").id, "a");
   assert.equal(m.get("theo@x.dev").id, "b");
+});
+
+test("timeAgo uses moment's fromNow wording", () => {
+  const now = new Date("2026-12-17T12:00:00Z");
+  const ago = (ms) => timeAgo(new Date(now.getTime() - ms).toISOString(), now);
+  const S = 1000, M = 60 * S, H = 60 * M, D = 24 * H;
+  assert.equal(ago(10 * S), "a few seconds ago");
+  assert.equal(ago(60 * S), "a minute ago");
+  assert.equal(ago(5 * M), "5 minutes ago");
+  assert.equal(ago(60 * M), "an hour ago");
+  assert.equal(ago(5 * H), "5 hours ago");
+  assert.equal(ago(30 * H), "a day ago");
+  assert.equal(ago(3 * D), "3 days ago");
+  assert.equal(ago(30 * D), "a month ago");
+  assert.equal(ago(90 * D), "3 months ago");
+  assert.equal(ago(400 * D), "a year ago");
+  assert.equal(timeAgo(new Date(now.getTime() + 5 * M).toISOString(), now), "a few seconds ago");
+  assert.equal(timeAgo("not a date", now), "");
 });

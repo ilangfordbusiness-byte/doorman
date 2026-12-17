@@ -41,15 +41,32 @@ function bindingStorage() {
   return isNative() ? authStorage : window.localStorage;
 }
 
+// Lookups already on the wire, so two callers asking for the same email at
+// once (the friends list reads sent and received requests together) share one.
+const idLookups = new Map();
+
 async function resolveUserId(email) {
   if (!email) return null;
   const key = String(email).toLowerCase();
   if (emailToId.has(key)) return emailToId.get(key);
-  const { data } = await supabase
-    .from("profiles").select("id").eq("email", key).maybeSingle();
-  const id = data?.id ?? null;
-  if (id) emailToId.set(key, id);
-  return id;
+  // The signed-in user's own email is in the session: no lookup needed. Pages
+  // filter by their own email a lot (friends, requests, tickets).
+  const { data: auth } = await supabase.auth.getSession();
+  const self = auth.session?.user;
+  if (self?.email && self.email.toLowerCase() === key) {
+    emailToId.set(key, self.id);
+    return self.id;
+  }
+  if (!idLookups.has(key)) {
+    idLookups.set(key, (async () => {
+      const { data } = await supabase
+        .from("profiles").select("id").eq("email", key).maybeSingle();
+      const id = data?.id ?? null;
+      if (id) emailToId.set(key, id);
+      return id;
+    })().finally(() => idLookups.delete(key)));
+  }
+  return idLookups.get(key);
 }
 
 const minorToMajor = (m) => (m == null ? m : Number(m) / 100);
@@ -81,18 +98,27 @@ const isDeletedProfile = (p) => !!p && (isDeletedEmail(p.email) || p.full_name =
 // accounts above. A direct link still opens (the page shows a "blocked"
 // banner), so a ticket the blocker already holds keeps working. The database
 // itself stops a blocked pair from sending friend requests.
+// Cached as a promise, so callers that start together share one request.
 let blockedCache = null;
-async function blockedSets() {
-  if (blockedCache) return blockedCache;
+async function loadBlockedSets() {
   const me = await uid();
-  if (!me) return { ids: new Set(), emails: new Set() };
+  if (!me) {
+    blockedCache = null; // nothing to keep until someone signs in
+    return { ids: new Set(), emails: new Set() };
+  }
   const { data } = await supabase
     .from("user_blocks").select("blocked_id, blocked:profiles!user_blocks_blocked_id_fkey(email)")
     .eq("blocker_id", me);
-  blockedCache = {
+  return {
     ids: new Set((data ?? []).map((b) => b.blocked_id)),
     emails: new Set((data ?? []).map((b) => b.blocked?.email?.toLowerCase()).filter(Boolean)),
   };
+}
+function blockedSets() {
+  if (!blockedCache) {
+    // A failed load is not kept, so the next call asks again.
+    blockedCache = loadBlockedSets().catch((e) => { blockedCache = null; throw e; });
+  }
   return blockedCache;
 }
 const isBlockedEmail = (sets, email) => !!email && sets.emails.has(String(email).toLowerCase());
@@ -1453,12 +1479,12 @@ const functions = {
       case "getNotifications":
         return rpc("get_notifications");
       case "getEventAttendees": {
-        const res = await rpc("get_event_attendees", {
+        // The block list (cached after the first call) loads alongside.
+        const [res, sets] = await Promise.all([rpc("get_event_attendees", {
           p_event_id: body.event_id,
           p_offset: body.offset ?? 0,
           p_limit: body.limit ?? 50,
-        });
-        const sets = await blockedSets();
+        }), blockedSets()]);
         if (Array.isArray(res.data?.attendees)) {
           res.data.attendees = res.data.attendees.filter((a) => !isBlockedEmail(sets, a?.email));
         }
@@ -1467,24 +1493,24 @@ const functions = {
       // People you may know, each with a reason (mutual / going / night /
       // city). `reason` keeps only people with that signal.
       case "getFriendSuggestions": {
-        const res = await rpc("get_friend_suggestions", {
+        // The block list (cached after the first call) loads alongside.
+        const [res, sets] = await Promise.all([rpc("get_friend_suggestions", {
           p_offset: body.offset ?? 0,
           p_limit: body.limit ?? 20,
           p_reason: body.reason ?? null,
-        });
-        const sets = await blockedSets();
+        }), blockedSets()]);
         if (Array.isArray(res.data?.items)) {
           res.data.items = res.data.items.filter((u) => !isBlockedEmail(sets, u?.email));
         }
         return res;
       }
       case "getActivityFeed": {
-        const res = await rpc("get_activity_feed", {
+        // The block list (cached after the first call) loads alongside.
+        const [res, sets] = await Promise.all([rpc("get_activity_feed", {
           p_offset: body.offset ?? 0,
           p_limit: body.limit ?? 20,
-        });
+        }), blockedSets()]);
         // Drop blocked people from each item, and items left with no one.
-        const sets = await blockedSets();
         if (sets.emails.size && Array.isArray(res.data?.items)) {
           res.data.items = res.data.items
             .map((it) => (Array.isArray(it?.actors)
@@ -1569,6 +1595,9 @@ const integrations = {
       const { error } = await supabase.storage.from("avatars").upload(path, resized, {
         contentType: resized.type || "image/jpeg",
         upsert: false,
+        // Every upload gets a new name and is never changed, so phones and
+        // browsers can keep it for a year instead of asking again every hour.
+        cacheControl: "31536000",
       });
       throwOn(error);
       const { data } = supabase.storage.from("avatars").getPublicUrl(path);

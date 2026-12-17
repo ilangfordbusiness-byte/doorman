@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Search, X, Home, Users, Calendar, Share, Check, ChevronRight, UserPlus, Loader2 } from "lucide-react";
@@ -10,15 +10,19 @@ import { useFriendActions } from "@/hooks/useFriendActions";
 import { useShareProfile } from "@/hooks/useShareProfile";
 import { splitFeed, friendNextNights } from "@/lib/social";
 import Avatar from "@/components/Avatar";
-import FriendProfile from "@/components/FriendProfile";
-import SuggestionProfile from "@/components/SuggestionProfile";
-import FriendsSearch from "@/components/FriendsSearch";
 import DoorListInvitesSection from "@/components/DoorListInvitesSection";
 import {
   PageHeader, IconButton, SegTabs, SectionHead, EventRow, SlimNote, HeroCard, GradButton, DarkButton, CARD, GRAD_BTN,
 } from "@/components/social/parts";
 import { FeaturedNight, RecentRow } from "@/components/social/cards";
 import PeopleYouMayKnow from "@/components/social/PeopleYouMayKnow";
+
+// Loaded when opened (a tap or the search button), so Activity itself doesn't
+// wait for them: the profile sheets bring in moment (61 KB) for their list of
+// nights in common.
+const FriendProfile = lazy(() => import("@/components/FriendProfile"));
+const SuggestionProfile = lazy(() => import("@/components/SuggestionProfile"));
+const FriendsSearch = lazy(() => import("@/components/FriendsSearch"));
 
 // Activity (bottom nav). Three tabs:
 //   activity  friend requests, then upcoming nights your friends (or people
@@ -81,8 +85,10 @@ export default function Friends() {
 
         {searchOpen && (
           <div className="mt-4">
-            <FriendsSearch me={fd?.me} friendEmails={new Set(friends.map((f) => f.email))} friends={friends}
-              sentSet={sentSet} onSend={actions.sendRequest} />
+            <Suspense fallback={null}>
+              <FriendsSearch me={fd?.me} friendEmails={new Set(friends.map((f) => f.email))} friends={friends}
+                sentSet={sentSet} onSend={actions.sendRequest} />
+            </Suspense>
           </div>
         )}
 
@@ -103,30 +109,32 @@ export default function Friends() {
         )}
       </div>
 
-      {viewingFriend && (
-        <FriendProfile friend={viewingFriend} myEmail={fd?.me?.email} myFriends={friends} onClose={() => setViewingFriend(null)} />
-      )}
-      {viewingSuggestion && (
-        <SuggestionProfile user={viewingSuggestion} myEmail={fd?.me?.email} myFriends={friends}
-          sent={sentSet.has(viewingSuggestion.email)}
-          onSend={() => { actions.sendRequest(viewingSuggestion); setViewingSuggestion(null); }}
-          onClose={() => setViewingSuggestion(null)} />
-      )}
-      {viewingRequest && (
-        <SuggestionProfile
-          user={{ email: viewingRequest.sender_email, full_name: viewingRequest.sender_name, profile_picture: viewingRequest.sender_picture }}
-          myEmail={fd?.me?.email} myFriends={friends} onClose={() => setViewingRequest(null)}
-          footer={
-            <div className="flex gap-2">
-              <DarkButton className="flex-1" onClick={() => { actions.respond(viewingRequest, "declined"); setViewingRequest(null); }}>
-                <X className="w-4 h-4" /> Decline
-              </DarkButton>
-              <GradButton className="flex-1" onClick={() => { actions.respond(viewingRequest, "accepted"); setViewingRequest(null); }}>
-                <Check className="w-4 h-4" /> Accept
-              </GradButton>
-            </div>
-          } />
-      )}
+      <Suspense fallback={null}>
+        {viewingFriend && (
+          <FriendProfile friend={viewingFriend} myEmail={fd?.me?.email} myFriends={friends} onClose={() => setViewingFriend(null)} />
+        )}
+        {viewingSuggestion && (
+          <SuggestionProfile user={viewingSuggestion} myEmail={fd?.me?.email} myFriends={friends}
+            sent={sentSet.has(viewingSuggestion.email)}
+            onSend={() => { actions.sendRequest(viewingSuggestion); setViewingSuggestion(null); }}
+            onClose={() => setViewingSuggestion(null)} />
+        )}
+        {viewingRequest && (
+          <SuggestionProfile
+            user={{ email: viewingRequest.sender_email, full_name: viewingRequest.sender_name, profile_picture: viewingRequest.sender_picture }}
+            myEmail={fd?.me?.email} myFriends={friends} onClose={() => setViewingRequest(null)}
+            footer={
+              <div className="flex gap-2">
+                <DarkButton className="flex-1" onClick={() => { actions.respond(viewingRequest, "declined"); setViewingRequest(null); }}>
+                  <X className="w-4 h-4" /> Decline
+                </DarkButton>
+                <GradButton className="flex-1" onClick={() => { actions.respond(viewingRequest, "accepted"); setViewingRequest(null); }}>
+                  <Check className="w-4 h-4" /> Accept
+                </GradButton>
+              </div>
+            } />
+        )}
+      </Suspense>
     </div>
   );
 }

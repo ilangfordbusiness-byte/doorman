@@ -1,9 +1,8 @@
 import { Link } from "react-router-dom";
-import moment from "moment";
 import { QrCode, ChevronRight, Check, Ticket, Users, Share, Sparkles, UserPlus } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { time12 } from "@/lib/eventDates";
-import { daysFromToday, dayLabel, friendsLine, goingSentence, mayKnowLine } from "@/lib/social";
+import { daysFromToday, dayLabel, friendsLine, goingSentence, mayKnowLine, timeAgo } from "@/lib/social";
 import { Poster, Faces, DarkButton, GradButton } from "./parts";
 import PeopleYouMayKnow from "./PeopleYouMayKnow";
 
@@ -145,7 +144,7 @@ export function HostingCard() {
 export function RecentRow({ item, onOpenProfile }) {
   const actor = item.actors?.[0] || {};
   const ev = item.event;
-  const when = item.ts ? moment(item.ts).fromNow() : "";
+  const when = item.ts ? timeAgo(item.ts) : "";
   const first = String(actor.name || "").split(" ")[0];
   const text = item.type === "friend_hosting"
     ? <><b className="font-semibold">{first}</b> is hosting <b className="font-semibold">{ev?.title}</b></>

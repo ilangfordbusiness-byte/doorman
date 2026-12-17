@@ -1,7 +1,8 @@
 // Currency helpers shared by pages. Money is integer minor units everywhere
 // except display (see docs/STANDARDS.md); the fee maths and feeLabel live in
-// fees.js.
-import { countryFromValue } from "@/lib/phone";
+// fees.js. Keep this file free of the phone library (libphonenumber is ~37 KB
+// gzipped): every page that shows a price imports it. The host's default
+// currency, which reads their phone's country, lives in hostCurrency.js.
 
 // Currencies an event can be priced in, in picker order.
 export const EVENT_CURRENCIES = [
@@ -43,15 +44,6 @@ export function defaultCurrencyForCountry(country) {
   if (EURO_COUNTRIES.has(c)) return "eur";
   if (c === "AE") return "aed";
   return "gbp";
-}
-
-// Event currency to preselect for a host: their connected Stripe account's
-// settlement currency when we know it (a payout in any other currency gets
-// converted), otherwise inferred from their phone's country, else GBP.
-export function defaultCurrencyForUser(user) {
-  const stripeCur = String(user?.stripe_default_currency || "").toLowerCase();
-  if (EVENT_CURRENCIES.some((c) => c.code === stripeCur)) return stripeCur;
-  return defaultCurrencyForCountry(countryFromValue(user?.phone));
 }
 
 // Countries a host's Stripe account can be in. Checkout uses destination
