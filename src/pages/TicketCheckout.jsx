@@ -1,6 +1,6 @@
 import { currencySymbol } from "@/lib/money";
 import { useState, useEffect } from "react";
-import { tierRemaining, tierScheduled, formatReleaseAt } from "@/lib/tiers";
+import { tierRemaining, tierScheduled, tierSalesEnded, tierUpcomingText } from "@/lib/tiers";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { api } from "@/api/data";
 import { isNative, openInAppBrowser } from "@/lib/native";
@@ -263,7 +263,7 @@ export default function TicketCheckout() {
           const left = remaining(t);
           // A scheduled tier isn't sold out, it just isn't on sale yet.
           const scheduled = tierScheduled(t);
-          const soldOut = !scheduled && (left <= 0 || t.sales_status !== "open");
+          const soldOut = !scheduled && (left <= 0 || t.sales_status !== "open" || tierSalesEnded(t));
           return (
             <button
               key={t.id}
@@ -276,7 +276,7 @@ export default function TicketCheckout() {
                   <p className={`text-sm font-semibold ${soldOut ? "line-through" : ""}`}>{t.name}</p>
                   {t.description && <p className="text-xs text-muted-foreground whitespace-pre-line break-words">{t.description}</p>}
                   {soldOut && <p className="text-xs text-muted-foreground">Sold out</p>}
-                  {scheduled && <p className="text-xs text-amber-400">On sale {formatReleaseAt(t.release_at)}</p>}
+                  {scheduled && <p className="text-xs text-amber-400">{tierUpcomingText(t, tiers)}</p>}
                 </div>
                 <div className="text-right">
                   {discActive ? (

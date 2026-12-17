@@ -3657,5 +3657,136 @@ begin
     end if;
   end;
 
+
+  -- ---- tier release rules (20261222120000): waiting tiers, end-on-open, end time, hidden ----
+  execute 'reset role';
+  declare
+    v_ev uuid; v_a uuid; v_b uuid; v_c uuid; v_d uuid; v_e uuid; v_h uuid; v_s uuid; v_n int;
+  begin
+    if exists (
+      select 1 from unnest(array['anon', 'authenticated']) r(role),
+                    unnest(array['public.open_ticket_tier(uuid)', 'public.open_due_ticket_tiers()']) f(fn)
+       where has_function_privilege(r.role, f.fn, 'EXECUTE')
+    ) then raise exception 'FAIL: a client role can run a tier release function'; end if;
+    if not exists (select 1 from cron.job where jobname = 'open-due-ticket-tiers' and schedule = '* * * * *') then
+      raise exception 'FAIL: the tier release sweep is not scheduled each minute';
+    end if;
+    perform pg_temp.ok('tier release: functions are service-role only; the sweep runs each minute');
+
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (dave, 'TR event', current_date + 30, '21:00', 'published', true) returning id into v_ev;
+    -- A and B are on sale; C opens when A sells out and ends B.
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, opened_at)
+      values (v_ev, 'TR A', 2000, 2, now()) returning id into v_a;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, opened_at)
+      values (v_ev, 'TR B', 2000, 10, now()) returning id into v_b;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, sales_status, opens_after_tier_id, end_tier_ids)
+      values (v_ev, 'TR C', 3000, 10, 'waiting', v_a, array[v_b]) returning id into v_c;
+
+    if public.reserve_tier_seats(v_c, 1) then raise exception 'FAIL: a waiting tier was reserved'; end if;
+    if public.tier_is_on_sale((select t from public.ticket_tiers t where id = v_c)) then
+      raise exception 'FAIL: a waiting tier counts as on sale';
+    end if;
+    perform pg_temp.ok('tier release: a waiting tier cannot be bought');
+
+    -- selling A out opens C in the same transaction, ends B and closes A
+    perform public.reserve_tier_seats(v_a, 2);
+    perform public.record_tier_sale(v_a, 2);
+    if (select sales_status from public.ticket_tiers where id = v_c) <> 'open'
+       or (select opened_at from public.ticket_tiers where id = v_c) is null then
+      raise exception 'FAIL: the sell-out did not open the waiting tier';
+    end if;
+    if (select sales_status from public.ticket_tiers where id = v_b) <> 'closed' then
+      raise exception 'FAIL: opening a tier did not end the tiers it ends';
+    end if;
+    if (select sales_status from public.ticket_tiers where id = v_a) <> 'closed' then
+      raise exception 'FAIL: the sold-out tier was not closed (adding tickets would reopen it)';
+    end if;
+    if not public.reserve_tier_seats(v_c, 1) then raise exception 'FAIL: the opened tier cannot be bought'; end if;
+    perform pg_temp.ok('tier release: a sell-out opens the next tier, ends the listed tiers and closes the sold-out one');
+
+    -- the rules run once: reopening B by hand and selling more of nothing changes nothing
+    update public.ticket_tiers set sales_status = 'open' where id = v_b;
+    if public.open_ticket_tier(v_c) then raise exception 'FAIL: a tier opened twice'; end if;
+    if (select sales_status from public.ticket_tiers where id = v_b) <> 'open' then
+      raise exception 'FAIL: the end rule ran again';
+    end if;
+    perform pg_temp.ok('tier release: a tier opens once; its rules do not run again');
+
+    -- fallback time: D waits for B (not sold out) or a time that has passed; the sweep opens it
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, sales_status, opens_after_tier_id, release_at)
+      values (v_ev, 'TR D', 3000, 10, 'waiting', v_b, now() - interval '1 minute') returning id into v_d;
+    -- E is scheduled (open, release time passed, not yet opened) and ends C when it opens
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, release_at, end_tier_ids)
+      values (v_ev, 'TR E', 3000, 10, now() - interval '1 minute', array[v_c]) returning id into v_e;
+    v_n := public.open_due_ticket_tiers();
+    if (select sales_status from public.ticket_tiers where id = v_d) <> 'open' then
+      raise exception 'FAIL: the sweep did not open a waiting tier past its fallback time';
+    end if;
+    if (select opened_at from public.ticket_tiers where id = v_e) is null
+       or (select sales_status from public.ticket_tiers where id = v_c) <> 'closed' then
+      raise exception 'FAIL: the sweep did not run the end rule of a scheduled tier';
+    end if;
+    if public.open_due_ticket_tiers() <> 0 then raise exception 'FAIL: a second sweep opened something again'; end if;
+    perform pg_temp.ok('tier release: the sweep opens tiers at their time and runs their rules once');
+
+    -- end time: past it, nothing is reserved and the sweep closes the tier
+    update public.ticket_tiers set sales_end_at = now() - interval '1 second' where id = v_d;
+    if public.reserve_tier_seats(v_d, 1) then raise exception 'FAIL: reserved a tier past its end time'; end if;
+    if public.tier_is_on_sale((select t from public.ticket_tiers t where id = v_d)) then
+      raise exception 'FAIL: a tier past its end time counts as on sale';
+    end if;
+    perform public.open_due_ticket_tiers();
+    if (select sales_status from public.ticket_tiers where id = v_d) <> 'closed' then
+      raise exception 'FAIL: the sweep did not close a tier past its end time';
+    end if;
+    perform pg_temp.ok('tier release: a tier stops selling at its end time');
+
+    -- hidden until open: guests and anon do not see it; the host does; visible once open
+    update public.ticket_tiers set sales_status = 'closed' where id = v_e;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, sales_status, opens_after_tier_id, hide_until_open)
+      values (v_ev, 'TR hidden', 5000, 10, 'waiting', v_e, true) returning id into v_h;
+    insert into public.ticket_tiers (event_id, name, price_minor, quantity, release_at, hide_until_open)
+      values (v_ev, 'TR hidden scheduled', 5000, 10, now() + interval '1 day', true) returning id into v_s;
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if exists (select 1 from public.ticket_tiers where id in (v_h, v_s)) then
+      raise exception 'FAIL: a guest can see a tier hidden until it opens';
+    end if;
+    if not exists (select 1 from public.ticket_tiers where id = v_c) then
+      raise exception 'FAIL: a guest cannot see an ordinary tier';
+    end if;
+    perform pg_temp.go_anon();
+    if exists (select 1 from public.ticket_tiers where id in (v_h, v_s)) then
+      raise exception 'FAIL: anon can see a tier hidden until it opens';
+    end if;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    select count(*) into v_n from public.ticket_tiers where id in (v_h, v_s);
+    if v_n <> 2 then raise exception 'FAIL: the host cannot see their hidden tiers'; end if;
+    execute 'reset role';
+    perform public.open_ticket_tier(v_h);
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if not exists (select 1 from public.ticket_tiers where id = v_h) then
+      raise exception 'FAIL: a hidden tier stayed hidden after it opened';
+    end if;
+    execute 'reset role';
+    perform pg_temp.ok('tier release: a tier hidden until it opens is invisible to guests and anon, visible to the host, and shows once open');
+
+    -- the status check takes 'waiting' and nothing new; a tier cannot wait for itself
+    begin
+      update public.ticket_tiers set sales_status = 'paused' where id = v_c;
+      raise exception 'FAIL: an unknown sales status was stored' using errcode = 'assert_failure';
+    exception when check_violation then null;
+    end;
+    begin
+      update public.ticket_tiers set opens_after_tier_id = v_c where id = v_c;
+      raise exception 'FAIL: a tier waits for itself' using errcode = 'assert_failure';
+    exception when check_violation then null;
+    end;
+    perform pg_temp.ok('tier release: status check and no self-wait');
+
+    delete from public.ticket_tiers where event_id = v_ev;
+    delete from public.events where id = v_ev;
+  end;
+
   execute 'reset role';
 end $test$;
