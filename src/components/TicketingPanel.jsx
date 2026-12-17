@@ -26,7 +26,10 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
   const [newTier, setNewTier] = useState({ name: "", description: "", price: "", quantity: "", release_at: "", door_only: false });
   const [newPromo, setNewPromo] = useState({ code: "", discount_percent: "", max_uses: "" });
   const [editing, setEditing] = useState(null); // tier id whose name/description is being edited
-  const [editValue, setEditValue] = useState({ name: "", description: "", quantity: "", door_only: false });
+  // quantity (total) and left are two views of one number: typing in either
+  // fills the other in. qtyFrom says which one the host typed in last, and so
+  // which one is saved (left goes to the server as `remaining`).
+  const [editValue, setEditValue] = useState({ name: "", description: "", quantity: "", left: "", qtyFrom: null, door_only: false });
   const [scheduling, setScheduling] = useState(null); // tier id whose release is being edited
   const [scheduleValue, setScheduleValue] = useState(""); // datetime-local, browser zone
 
@@ -137,16 +140,43 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
 
   function startEdit(t) {
     setEditing(t.id);
-    setEditValue({ name: t.name, description: t.description || "", quantity: String(t.quantity ?? ""), door_only: !!t.door_only });
+    setEditValue({
+      name: t.name, description: t.description || "",
+      quantity: String(t.quantity ?? ""), left: String(tierRemaining(t)), qtyFrom: null,
+      door_only: !!t.door_only,
+    });
+  }
+
+  // Sold plus held by a checkout in progress: the floor for a tier's total.
+  function committedOf(t) {
+    return Number(t.sold || 0) + Number(t.reserved || 0);
+  }
+
+  function setEditTotal(t, v) {
+    const n = Number(v);
+    const left = v === "" || !Number.isFinite(n) ? "" : String(Math.max(0, n - committedOf(t)));
+    setEditValue((s) => ({ ...s, quantity: v, left, qtyFrom: "total" }));
+  }
+
+  function setEditLeft(t, v) {
+    const n = Number(v);
+    const quantity = v === "" || !Number.isFinite(n) ? "" : String(n + committedOf(t));
+    setEditValue((s) => ({ ...s, left: v, quantity, qtyFrom: "left" }));
   }
 
   async function saveEdit(t) {
     const name = editValue.name.trim();
     const description = editValue.description.trim();
-    const committed = Number(t.sold || 0) + Number(t.reserved || 0);
+    const committed = committedOf(t);
+    const byLeft = editValue.qtyFrom === "left" && editValue.left !== "";
+    const left = byLeft ? Number(editValue.left) : null;
     const qty = editValue.quantity === "" ? null : Number(editValue.quantity);
     setEditing(null);
     if (!name) return;
+    if (byLeft && (!Number.isInteger(left) || left < 0)) {
+      toast({ title: "Tickets left must be a whole number", variant: "destructive" });
+      return;
+    }
     if (qty !== null && (!Number.isInteger(qty) || qty < 0)) {
       toast({ title: "Quantity must be a whole number", variant: "destructive" });
       return;
@@ -158,7 +188,13 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
     const patch = {};
     if (name !== t.name) patch.name = name;
     if (description !== (t.description || "")) patch.description = description || null;
-    if (qty !== null && qty !== Number(t.quantity)) patch.quantity = qty;
+    if (byLeft) {
+      // The server works the total out again from the live counts, so a sale
+      // made while the host was typing still leaves exactly this many.
+      if (left !== tierRemaining(t)) { patch.remaining = left; patch.quantity = qty; }
+    } else if (qty !== null && qty !== Number(t.quantity)) {
+      patch.quantity = qty;
+    }
     if (!!editValue.door_only !== !!t.door_only) patch.door_only = !!editValue.door_only;
     if (Object.keys(patch).length === 0) return;
     try {
@@ -253,16 +289,28 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
                     onKeyDown={(e) => { if (e.key === "Escape") setEditing(null); }}
                     placeholder="Description (optional) — e.g. Includes a welcome drink" maxLength={280} rows={2}
                     className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring md:text-sm resize-none" />
-                  <div className="flex items-center gap-2">
-                    <Input type="number" min={Number(t.sold || 0) + Number(t.reserved || 0)} inputMode="numeric"
-                      value={editValue.quantity}
-                      onChange={(e) => setEditValue((s) => ({ ...s, quantity: e.target.value }))}
-                      onKeyDown={(e) => { if (e.key === "Enter") saveEdit(t); if (e.key === "Escape") setEditing(null); }}
-                      placeholder="Total quantity" className="h-8 text-sm w-32" />
-                    <span className="text-[11px] text-muted-foreground">
-                      Total tickets{(Number(t.sold || 0) + Number(t.reserved || 0)) > 0 ? ` · min ${Number(t.sold || 0) + Number(t.reserved || 0)} (sold/held)` : ""}
-                    </span>
+                  <div className="flex items-end gap-2">
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] uppercase tracking-wider text-muted-foreground">Tickets left</span>
+                      <Input type="number" min={0} inputMode="numeric" aria-label="Tickets left"
+                        value={editValue.left}
+                        onChange={(e) => setEditLeft(t, e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") saveEdit(t); if (e.key === "Escape") setEditing(null); }}
+                        className="h-8 text-sm w-24" />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] uppercase tracking-wider text-muted-foreground">Total</span>
+                      <Input type="number" min={committedOf(t)} inputMode="numeric" aria-label="Total tickets"
+                        value={editValue.quantity}
+                        onChange={(e) => setEditTotal(t, e.target.value)}
+                        onKeyDown={(e) => { if (e.key === "Enter") saveEdit(t); if (e.key === "Escape") setEditing(null); }}
+                        className="h-8 text-sm w-24" />
+                    </label>
                   </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {Number(t.sold || 0)} sold{Number(t.reserved || 0) > 0 ? ` · ${t.reserved} in checkout` : ""}
+                    {" · "}type how many you want left, or a new total
+                  </p>
                   <label className="flex items-start gap-2 text-xs cursor-pointer select-none">
                     <input type="checkbox" checked={!!editValue.door_only}
                       onChange={(e) => setEditValue((s) => ({ ...s, door_only: e.target.checked }))}
