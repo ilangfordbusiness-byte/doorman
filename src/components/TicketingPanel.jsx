@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { tierRemaining, formatReleaseAt, releaseAtToLocalInput, localInputToReleaseAt } from "@/lib/tiers";
 import { Link } from "react-router-dom";
 import { api } from "@/api/data";
-import { Tag, Plus, Trash2, Loader2, BarChart3, X, Clock, ScanLine, Zap, MoreHorizontal, EyeOff, Check } from "lucide-react";
+import { Tag, Plus, Trash2, Loader2, BarChart3, X, Clock, ScanLine, Zap, Pencil, EyeOff, Check } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -43,6 +43,19 @@ function tierLabel(t) {
   return d ? `${t.name} · ${d.length > 32 ? `${d.slice(0, 31)}…` : d}` : t.name;
 }
 
+// "First Release" -> "Second Release", "Release 2" -> "Release 3"; anything
+// else keeps its name. Used to start the next release from a tier's card.
+const ORDINALS = ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh", "Eighth", "Ninth", "Tenth"];
+function nextReleaseName(name = "") {
+  const ord = ORDINALS.findIndex((o) => new RegExp(`\\b${o}\\b`, "i").test(name));
+  if (ord >= 0 && ord < ORDINALS.length - 1) {
+    return name.replace(new RegExp(`\\b${ORDINALS[ord]}\\b`, "i"), (m) => (m[0] === m[0].toLowerCase() ? ORDINALS[ord + 1].toLowerCase() : ORDINALS[ord + 1]));
+  }
+  const num = name.match(/(\d+)(?!.*\d)/);
+  if (num) return name.slice(0, num.index) + (Number(num[1]) + 1) + name.slice(num.index + num[1].length);
+  return name;
+}
+
 // The rules on a tier, in one line for its card.
 function ruleLine(t, tiers) {
   const byId = (id) => tiers.find((x) => x.id === id);
@@ -77,6 +90,13 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
   const [sheet, setSheet] = useState(null); // null, { new: true } or a tier
 
   useEffect(() => { load(); }, [eventId]);
+  // Keep the counts live while the page is open (not while a sheet is open,
+  // so a refresh never moves what the host is editing).
+  useEffect(() => {
+    if (sheet) return undefined;
+    const iv = setInterval(() => { if (document.visibilityState === "visible") load(true); }, 20000);
+    return () => clearInterval(iv);
+  }, [eventId, sheet]);
 
   async function load(quiet = false) {
     if (!quiet) setLoading(true);
@@ -160,7 +180,10 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
           </Link>
         </div>
         {tiers.map((t) => (
-          <TierCard key={t.id} t={t} tiers={tiers} sym={sym} feeMode={feeMode} fee={fee} onOpen={() => setSheet(t)} />
+          <TierCard key={t.id} t={t} tiers={tiers} sym={sym} feeMode={feeMode} fee={fee}
+            onOpen={() => setSheet(t)}
+            onNext={stripeActive === false ? null : () => setSheet({ new: true, from: t })}
+            onQuick={(body, msg) => tierAction({ action: "update_tier", id: t.id, ...body }, msg)} />
         ))}
         {tiers.length === 0 && <p className="text-xs text-muted-foreground">No tiers yet. Add one to start selling.</p>}
       </div>
@@ -211,6 +234,7 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
       {sheet && (
         <TierSheet
           tier={sheet.new ? null : sheet}
+          from={sheet.new ? sheet.from : null}
           tiers={tiers}
           currency={currency}
           feeMode={feeMode}
@@ -225,7 +249,19 @@ export default function TicketingPanel({ eventId, paid, currency, stripeActive =
   );
 }
 
-function TierCard({ t, tiers, sym, feeMode, fee, onOpen }) {
+function TierCard({ t, tiers, sym, feeMode, fee, onOpen, onNext, onQuick }) {
+  // "End sales" asks for a second tap (3 seconds), so a stray tap mid-sale doesn't end a tier.
+  const [confirmEnd, setConfirmEnd] = useState(false);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!confirmEnd) return undefined;
+    const tm = setTimeout(() => setConfirmEnd(false), 3000);
+    return () => clearTimeout(tm);
+  }, [confirmEnd]);
+  async function quick(body, msg) {
+    setBusy(true);
+    try { await onQuick(body, msg); } finally { setBusy(false); setConfirmEnd(false); }
+  }
   const state = tierState(t);
   const s = STATUS[state];
   const qty = Number(t.quantity || 0);
@@ -233,7 +269,8 @@ function TierCard({ t, tiers, sym, feeMode, fee, onOpen }) {
   const rule = ruleLine(t, tiers);
   const feeNote = feeMode === "pass_on" && Number(t.price) > 0 ? bookingFee(t.price, fee) : 0;
   return (
-    <button type="button" onClick={onOpen} className="w-full text-left rounded-xl border border-border/60 bg-secondary/30 p-3 hover:border-primary/40 transition-colors">
+    <div className="rounded-xl border border-border/60 bg-secondary/30 hover:border-primary/40 transition-colors">
+    <button type="button" onClick={onOpen} aria-label={`Edit ${t.name}`} className="w-full text-left p-3 pb-2.5">
       <div className="flex items-start gap-3">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
@@ -251,7 +288,7 @@ function TierCard({ t, tiers, sym, feeMode, fee, onOpen }) {
           <p className="font-heading font-semibold">{sym}{Number(t.price).toFixed(2)}</p>
           {feeNote > 0 && <p className="text-[10px] text-muted-foreground">+ {sym}{feeNote.toFixed(2)} fee</p>}
         </div>
-        <MoreHorizontal className="w-4 h-4 text-muted-foreground shrink-0 mt-1" aria-hidden />
+        <Pencil className="w-3.5 h-3.5 text-muted-foreground shrink-0 mt-1" aria-hidden />
       </div>
       <div className="mt-2.5 h-1.5 rounded-full bg-white/10 overflow-hidden">
         <div className={`h-full rounded-full ${state === "sold_out" ? "bg-rose-400" : state === "ended" ? "bg-white/30" : "bg-gradient-to-r from-violet-400 to-cyan-300"}`}
@@ -266,6 +303,37 @@ function TierCard({ t, tiers, sym, feeMode, fee, onOpen }) {
           <p className="text-[11px] text-amber-100/90 leading-snug">{rule}</p>
         </div>
       )}
+    </button>
+    {/* Quick actions: the common moves without opening the sheet. */}
+    <div className="flex items-center gap-1.5 px-3 pb-3 flex-wrap">
+      {(state === "on_sale" || state === "waiting" || state === "scheduled") && (
+        <QuickButton tone={confirmEnd ? "danger" : "default"} disabled={busy}
+          onClick={() => (confirmEnd ? quick({ sales_status: "closed" }, `${t.name}: sales ended`) : setConfirmEnd(true))}>
+          {confirmEnd ? "Tap to confirm" : "End sales"}
+        </QuickButton>
+      )}
+      {(state === "waiting" || state === "scheduled") && (
+        <QuickButton disabled={busy} onClick={() => quick({ open_now: true }, `${t.name} is on sale now`)}>Open now</QuickButton>
+      )}
+      {t.sales_status === "closed" && (
+        <QuickButton disabled={busy} onClick={() => quick({ sales_status: "open" }, `${t.name} reopened`)}>Reopen</QuickButton>
+      )}
+      {onNext && (state === "on_sale" || state === "sold_out") && (
+        <QuickButton tone="primary" disabled={busy} onClick={onNext}><Plus className="w-3 h-3" /> Next release</QuickButton>
+      )}
+    </div>
+    </div>
+  );
+}
+
+function QuickButton({ children, onClick, disabled, tone = "default" }) {
+  const c = tone === "danger" ? "border-rose-400/50 bg-rose-500/15 text-rose-200"
+    : tone === "primary" ? "border-primary/40 bg-primary/10 text-primary"
+    : "border-border bg-white/5 text-foreground/90 hover:bg-white/10";
+  return (
+    <button type="button" onClick={onClick} disabled={disabled}
+      className={`inline-flex items-center gap-1 h-8 px-3 rounded-lg border text-xs font-medium transition-colors disabled:opacity-50 ${c}`}>
+      {children}
     </button>
   );
 }
@@ -283,23 +351,26 @@ function ToggleRow({ title, desc, checked, onChange }) {
 }
 
 // Add or edit one tier: what it is, when it goes on sale, what happens then.
-function TierSheet({ tier, tiers, currency, feeMode, fee, onClose, onCreate, onUpdate, onDelete }) {
+// `from`: a tier whose "Next release" was tapped. The new tier starts as its
+// next release: next name, same line, price and size, on sale when it sells out.
+function TierSheet({ tier, from = null, tiers, currency, feeMode, fee, onClose, onCreate, onUpdate, onDelete }) {
   const editing = !!tier;
   const state = editing ? tierState(tier) : null;
   // The "when" rules run once, when the tier goes on sale; after that they're history.
   const canSetRules = !editing || !tier.opened_at;
   const committed = editing ? Number(tier.sold || 0) + Number(tier.reserved || 0) : 0;
-  const initialMode = !editing ? "now" : tier.opens_after_tier_id ? "after" : isFuture(tier.release_at) ? "at" : "now";
+  const fromOpen = from && tierState(from) === "on_sale";
+  const initialMode = !editing ? (fromOpen ? "after" : "now") : tier.opens_after_tier_id ? "after" : isFuture(tier.release_at) ? "at" : "now";
   const [f, setF] = useState(() => ({
-    name: tier?.name || "",
-    description: tier?.description || "",
-    price: tier ? String(tier.price) : "",
-    quantity: tier ? String(tier.quantity) : "",
+    name: tier?.name || (from ? nextReleaseName(from.name) : ""),
+    description: tier?.description || from?.description || "",
+    price: tier ? String(tier.price) : from ? String(from.price) : "",
+    quantity: tier ? String(tier.quantity) : from ? String(from.quantity) : "",
     left: tier ? String(tierRemaining(tier)) : "",
     qtyFrom: null,
     mode: initialMode,
     at: releaseAtToLocalInput(tier?.release_at),
-    after: tier?.opens_after_tier_id || "",
+    after: tier?.opens_after_tier_id || (fromOpen ? from.id : ""),
     orAt: !!(tier?.opens_after_tier_id && tier?.release_at),
     ends: tier?.end_tier_ids || [],
     stopAt: releaseAtToLocalInput(tier?.sales_end_at),

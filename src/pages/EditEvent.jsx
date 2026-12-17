@@ -9,7 +9,7 @@ import CoverPhotoUpload from "../components/CoverPhotoUpload";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/data";
-import { ArrowLeft, Ticket, AtSign, UserPlus, ScanLine, MapPinOff, Users, Link2, CalendarDays, Globe } from "lucide-react";
+import { ArrowLeft, Ticket, AtSign, UserPlus, ScanLine, MapPinOff, Users, Link2, CalendarDays, Globe, Share2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import HomeButton from "@/components/HomeButton";
 import { Input } from "@/components/ui/input";
@@ -22,7 +22,8 @@ import EditSection, { FieldLabel, Segmented } from "../components/editEvent/Edit
 import { useStripeStatus } from "@/hooks/useStripeStatus";
 import { useBusinessStripeStatus } from "@/hooks/useBusinessStripeStatus";
 import { getLinkDomain } from "@/lib/appUrl";
-import { cleanName, eventSlugError, isNameTakenError, isNameFormatError, wantsEventSlugField, EVENT_SLUG_FIELD_ID, EVENT_SLUG_HINT, NAME_TAKEN } from "@/lib/shortLinks";
+import { shareUrl } from "@/lib/native";
+import { cleanName, eventShareUrl, eventSlugError, isNameTakenError, isNameFormatError, wantsEventSlugField, EVENT_SLUG_FIELD_ID, EVENT_SLUG_HINT, NAME_TAKEN } from "@/lib/shortLinks";
 
 export default function EditEvent() {
   const { id } = useParams();
@@ -403,6 +404,15 @@ export default function EditEvent() {
               ? <p className="text-xs text-destructive mt-1.5" role="alert">{slugError}</p>
               : <p className="text-[11px] text-muted-foreground mt-1.5">{EVENT_SLUG_HINT}. Share and promoter links use it when set.{original?.slug ? " Changing it breaks short links you already shared." : ""}</p>}
           </div>
+          {/* The saved link, ready to send (an unsaved name isn't a working link yet). */}
+          <Button variant="outline" className="w-full h-10 rounded-xl gap-2" disabled={slug !== savedSlug}
+            onClick={async () => {
+              const url = eventShareUrl(getLinkDomain(), original);
+              const r = await shareUrl({ title: form.title, url });
+              if (r === "copied") toast({ title: "Link copied" });
+            }}>
+            <Share2 className="w-4 h-4" /> {slug !== savedSlug ? "Save to share the new link" : "Share event link"}
+          </Button>
         </EditSection>
 
         {/* Details */}
