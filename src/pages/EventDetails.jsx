@@ -758,11 +758,12 @@ export default function EventDetails() {
           </div>
         )}
 
-        {!canManage && event.visibility !== "none" && (myEntry || event.is_paid) && (
+        {!canManage && event.visibility !== "none" && (
           <WhoIsGoing
             eventId={id}
             myEmail={user?.email}
             visibility={event.visibility}
+            paid={!!event.is_paid}
             unlocked={!!myEntry && ["approved", "checked_in"].includes(myEntry.status)}
             anon={!user}
             onPrompt={promptSignup}
