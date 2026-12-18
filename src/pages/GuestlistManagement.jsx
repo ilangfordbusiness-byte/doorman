@@ -3,22 +3,21 @@ import { useParams, useNavigate } from "react-router-dom";
 import { api } from "@/api/data";
 import {
   ArrowLeft, Search, UserPlus, Download, Check, X, Clock, RotateCcw, ChevronRight, User,
+  Ticket, Link2, Mail, Plus, Loader2, ListChecks,
 } from "lucide-react";
+import { eventZone, eventStartTs, eventEndTs } from "@/lib/eventTime";
 import { buildGuestlistCsv } from "@/lib/eventExport";
 import { downloadCsv, slugForFilename } from "@/lib/csv";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/use-toast";
-import SlidingTabs from "@/components/SlidingTabs";
-import {
-  Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Drawer, DrawerContent } from "@/components/ui/drawer";
+import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import LoadingSpinner from "../components/LoadingSpinner";
 import Avatar from "../components/Avatar";
 import { useProfiles } from "@/hooks/useProfiles";
@@ -26,20 +25,15 @@ import PhoneInput from "@/components/PhoneInput";
 import { normalizePhone, formatPhoneDisplay } from "@/lib/phone";
 import FriendProfile from "../components/FriendProfile";
 
-// Tinted icon chip per action tone, used in the per-guest action sheet.
-const TONE = {
-  approve: "bg-emerald-500/15 text-emerald-400",
-  wait: "bg-amber-500/15 text-amber-400",
-  deny: "bg-red-500/15 text-red-400",
-  muted: "bg-secondary text-muted-foreground",
-};
-
 export default function GuestlistManagement() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { toast } = useToast();
   const [event, setEvent] = useState(null);
-  const [glTab, setGlTab] = useState(null);
+  // List filter (chips) and, under Tickets, one tier.
+  const [filter, setFilter] = useState("all");
+  const [tier, setTier] = useState(null);
+  const [addTab, setAddTab] = useState("friends");
   const [guests, setGuests] = useState([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -413,246 +407,224 @@ export default function GuestlistManagement() {
     return a;
   }
 
-  const filtered = guests.filter((g) => {
-    const q = search.toLowerCase();
-    // Digits-only match lets "07700" find a stored "+447700…".
-    const qDigits = q.replace(/\D/g, "").replace(/^0/, "");
-    return (
-      (g.guest_name || "").toLowerCase().includes(q) ||
-      (g.guest_email || "").toLowerCase().includes(q) ||
-      (g.guest_phone || "").includes(q) ||
-      (qDigits && (g.guest_phone || "").replace(/\D/g, "").includes(qDigits))
-    );
-  });
+  const importCount = importText.trim() ? parseGuestLines(importText).length : 0;
+  const q = search.trim().toLowerCase();
+  // Digits-only match lets "07700" find a stored "+447700…".
+  const qDigits = q.replace(/\D/g, "").replace(/^0/, "");
+  const matches = (g) => !q
+    || (g.guest_name || "").toLowerCase().includes(q)
+    || (g.guest_email || "").toLowerCase().includes(q)
+    || (g.plus_one_name || "").toLowerCase().includes(q)
+    || (g.guest_phone || "").includes(q)
+    || (!!qDigits && (g.guest_phone || "").replace(/\D/g, "").includes(qDigits));
 
-  const byStatus = (status) => filtered.filter((g) => g.status === status);
-  const requests = byStatus("requested");
-  const approved = [...byStatus("approved"), ...byStatus("invited")];
-  const checkedIn = byStatus("checked_in");
-  const denied = [...byStatus("denied"), ...byStatus("revoked")];
-  const waitlist = byStatus("waitlist");
-  // Default to Requests when any are pending, else Approved — until the user taps a tab.
-  const activeTab = glTab ?? (requests.length > 0 ? "requests" : "approved");
-
-  // Capacity header (counts the whole list, not the search filter).
-  const admitted = guests.filter((g) => ["approved", "invited", "checked_in"].includes(g.status)).length;
-  const pending = guests.filter((g) => g.status === "requested").length;
+  // Groups (whole list, not the search).
+  const requests = guests.filter((g) => g.status === "requested");
+  const expected = guests.filter((g) => GOING.includes(g.status));
+  const inside = expected.filter((g) => g.status === "checked_in");
+  const notIn = expected.filter((g) => g.status !== "checked_in");
+  const ticketHolders = expected.filter((g) => g.order_id);
+  const onList = expected.filter((g) => !g.order_id);
+  const others = guests.filter((g) => ["waitlist", "denied", "revoked"].includes(g.status));
+  const plusOnes = expected.filter((g) => g.plus_one).length;
   const capacity = event?.capacity || null;
+  const tierNames = [...new Set(ticketHolders.map((g) => g.tier_name).filter(Boolean))];
+  const night = isEventNight(event) || inside.length > 0;
 
   if (loading) return <LoadingSpinner fullScreen />;
+
+  const filters = [
+    { id: "all", label: night ? "Everyone" : "Coming", n: expected.length },
+    ...(night ? [{ id: "notin", label: "Not in yet", n: notIn.length }, { id: "in", label: "In", n: inside.length }] : []),
+    { id: "requests", label: "Requests", n: requests.length, hot: true },
+    ...(ticketHolders.length ? [{ id: "tickets", label: "Tickets", n: ticketHolders.length }] : []),
+    { id: "list", label: "Guestlist", n: onList.length },
+    { id: "other", label: "Waitlist & removed", n: others.length },
+  ];
+  const activeFilter = filters.some((f) => f.id === filter) ? filter : "all";
+  const byName = (a, b) => (a.guest_name || a.guest_email || "").localeCompare(b.guest_name || b.guest_email || "");
+  let list = {
+    all: expected, notin: notIn, in: inside, requests,
+    tickets: tier ? ticketHolders.filter((g) => g.tier_name === tier) : ticketHolders,
+    list: onList, other: others,
+  }[activeFilter].filter(matches);
+  if (activeFilter === "in") list = [...list].sort((a, b) => String(b.checked_in_at || "").localeCompare(String(a.checked_in_at || "")));
+  else if (activeFilter !== "requests") list = [...list].sort(byName); // requests stay newest first
+  const showRequestCard = activeFilter === "all" && requests.length > 0 && !q && !selectMode;
+  const zone = eventZone(event);
+  const clock = (ts) => (ts ? new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zone }) : "");
 
   const rowProps = (g) => ({
     guest: g,
     picture: profiles?.[g.guest_email?.toLowerCase()]?.picture,
     selectMode,
     selected: selected.has(g.id),
+    busy: busyKeys.has(g.id),
+    night,
+    inAt: clock(g.checked_in_at),
     onOpen: setActionTarget,
     onToggle: toggleSel,
+    onCheckIn: (x) => checkIn(x, x.status === "checked_in"),
+    onApprove: (x) => updateStatus(x, "approved"),
+    onDecline: (x) => updateStatus(x, "denied"),
   });
-  const swipeApprove = (g) => updateStatus(g, "approved");
-  const swipeDeny = (g) => updateStatus(g, "denied");
+
+  const sheet = actionTarget ? guests.find((g) => g.id === actionTarget.id) || actionTarget : null;
 
   return (
     <div className={cn("max-w-lg mx-auto px-4 pt-4", selectMode ? "pb-28" : "pb-8")}>
       {/* Header */}
-      <div className="flex items-center gap-2 mb-3">
-        <Button variant="ghost" size="icon" className="rounded-full" onClick={() => (selectMode ? exitSelect() : navigate(-1))}>
+      <div className="flex items-center gap-1.5 mb-3">
+        <Button variant="ghost" size="icon" className="rounded-full shrink-0" onClick={() => (selectMode ? exitSelect() : navigate(-1))} aria-label="Back">
           <ArrowLeft className="w-5 h-5" />
         </Button>
         <div className="flex-1 min-w-0">
-          <h1 className="font-heading font-bold text-lg">Guestlist</h1>
-          <p className="text-xs text-muted-foreground truncate">
-            {selectMode ? `${selected.size} selected` : `${event?.title} · ${guests.length} guests`}
+          <h1 className="font-heading font-bold text-lg leading-tight">Guestlist</h1>
+          <p className="text-xs text-muted-foreground flex items-center gap-1 min-w-0">
+            {selectMode ? `${selected.size} selected` : (
+              <>
+                <span className="truncate">{event?.title}</span>
+                {night && <span className="shrink-0 text-emerald-400">· Tonight</span>}
+              </>
+            )}
           </p>
         </div>
         {selectMode ? (
           <Button variant="ghost" size="sm" className="rounded-full" onClick={exitSelect}>Cancel</Button>
         ) : (
           <>
-            <button
-              type="button"
-              className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "rounded-full")}
-              onClick={exportCsv}
-              disabled={guests.length === 0}
-              aria-label="Export guestlist as CSV"
-              title="Export CSV"
-            >
+            <button type="button" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "rounded-full shrink-0")}
+              onClick={exportCsv} disabled={guests.length === 0} aria-label="Export guestlist as CSV" title="Export CSV">
               <Download className="w-4 h-4" />
             </button>
-            <Button variant="ghost" size="sm" className="rounded-full" onClick={() => setSelectMode(true)} disabled={guests.length === 0}>
-              Select
+            <button type="button" className={cn(buttonVariants({ variant: "ghost", size: "icon" }), "rounded-full shrink-0")}
+              onClick={() => setSelectMode(true)} disabled={guests.length === 0} aria-label="Select guests" title="Select guests">
+              <ListChecks className="w-4 h-4" />
+            </button>
+            <Button size="sm" className="rounded-full h-9 px-3 gap-1.5 shrink-0" onClick={() => setAddOpen(true)}>
+              <UserPlus className="w-4 h-4" /> Add
             </Button>
-            <Dialog open={addOpen} onOpenChange={setAddOpen}>
-              <DialogTrigger asChild>
-                <Button size="icon" className="rounded-full bg-primary hover:bg-primary/90" aria-label="Add guests">
-                  <UserPlus className="w-4 h-4" />
-                </Button>
-              </DialogTrigger>
-              <DialogContent className="bg-card border-border max-w-sm">
-                <DialogHeader>
-                  <DialogTitle className="font-heading">Add Guest</DialogTitle>
-                </DialogHeader>
-                <div className="space-y-3 pt-2">
-                  <div>
-                    <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mb-2">Quick Add from Friends</p>
-                    {friends.length === 0 ? (
-                      <p className="text-xs text-muted-foreground text-center py-3 bg-secondary/40 rounded-xl border border-border/50">No friends on the app yet — add friends from the Friends tab</p>
-                    ) : (
-                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                        {friends.map((f) => {
-                          const alreadyAdded = guests.some((g) => g.guest_email === f.email);
-                          const inviting = busyKeys.has(f.email);
-                          return (
-                            <div key={f.email} className="flex items-center gap-3 bg-secondary/50 rounded-xl px-3 py-2 border border-border/50">
-                              <Avatar src={f.picture} name={f.name || f.email} size="w-7 h-7" textClass="text-xs" />
-                              <span className="flex-1 text-sm font-medium text-foreground truncate">{f.name || f.email}</span>
-                              <button
-                                onClick={() => addFriendToGuestlist(f)}
-                                disabled={alreadyAdded || inviting}
-                                className={`text-xs font-semibold px-3 py-1 rounded-lg transition-colors ${
-                                  alreadyAdded || inviting
-                                    ? "text-muted-foreground bg-muted cursor-not-allowed"
-                                    : "text-primary-foreground bg-primary hover:bg-primary/80"
-                                }`}
-                              >
-                                {alreadyAdded ? "Added" : inviting ? "Inviting…" : "Invite"}
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                    <div className="border-t border-border/50 my-3" />
-                    <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider mb-2">Add Manually</p>
-                  </div>
-                  <Input
-                    placeholder="Name"
-                    value={newGuest.name}
-                    onChange={(e) => setNewGuest((p) => ({ ...p, name: e.target.value }))}
-                    className="bg-secondary/50 border-border h-11 rounded-xl"
-                  />
-                  <Input
-                    placeholder="Email (or leave blank)"
-                    type="email"
-                    value={newGuest.email}
-                    onChange={(e) => setNewGuest((p) => ({ ...p, email: e.target.value }))}
-                    className="bg-secondary/50 border-border h-11 rounded-xl"
-                  />
-                  <PhoneInput
-                    value={newGuest.phone}
-                    onChange={(v) => setNewGuest((p) => ({ ...p, phone: v }))}
-                    placeholder="Phone (or leave blank)"
-                    className="h-11"
-                  />
-                  <p className="text-xs text-muted-foreground text-center">At least one of email or phone is required</p>
-                  <Button className="w-full h-11 rounded-xl bg-primary" onClick={addGuest} disabled={adding}>
-                    {adding ? "Adding..." : "Add to Guestlist"}
-                  </Button>
-
-                  <div className="border-t border-border/50 my-1" />
-                  <p className="text-xs text-muted-foreground font-semibold uppercase tracking-wider">Import a list</p>
-                  <textarea
-                    value={importText}
-                    onChange={(e) => setImportText(e.target.value)}
-                    placeholder={"Paste one per line — name, email\nMaya Osei, maya@email.com\ntom@email.com"}
-                    className="w-full min-h-[84px] bg-secondary/50 border border-border rounded-xl p-3 text-sm resize-none outline-none focus:border-primary/50"
-                  />
-                  <div className="flex gap-2">
-                    <Button
-                      className="flex-1 h-11 rounded-xl bg-primary"
-                      onClick={() => importGuests(parseGuestLines(importText))}
-                      disabled={importing || !importText.trim()}
-                    >
-                      {importing ? "Adding…" : "Add list"}
-                    </Button>
-                    <Button variant="outline" className="h-11 rounded-xl" onClick={() => csvRef.current?.click()} disabled={importing}>
-                      Upload CSV
-                    </Button>
-                  </div>
-                  <input ref={csvRef} type="file" accept=".csv,text/csv" hidden onChange={onCsvFile} />
-                  <p className="text-[11px] text-muted-foreground text-center">
-                    Matches existing accounts by email, skips duplicates, adds everyone as invited.
-                  </p>
-                </div>
-              </DialogContent>
-            </Dialog>
           </>
         )}
       </div>
 
-      {/* Sticky frosted header: capacity + search + tabs. Rows scroll underneath. */}
-      <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 px-4 pt-2 pb-3 bg-background/80 backdrop-blur-xl border-b border-border/50 space-y-3">
-        <div>
-          <div className="flex items-center justify-between text-[13px] mb-1.5">
-            <span>
-              <span className="text-foreground font-bold tabular-nums">{admitted}</span>
-              <span className="text-muted-foreground"> {capacity ? `/ ${capacity} approved` : "approved · no limit set"}</span>
-            </span>
-            {pending > 0 && <span className="text-amber-400 font-semibold">{pending} waiting</span>}
+      {/* Summary */}
+      {night ? (
+        <div className="rounded-3xl border border-border/60 bg-gradient-to-br from-emerald-500/10 via-secondary/40 to-secondary/40 p-4">
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-emerald-300/80">Inside now</p>
+              <p className="font-heading font-bold text-4xl tabular-nums leading-none mt-1">
+                {inside.length}<span className="text-lg text-muted-foreground font-semibold"> / {expected.length}</span>
+              </p>
+            </div>
+            <Arrivals guests={inside} />
+          </div>
+          <div className="h-2 rounded-full bg-white/10 mt-3 overflow-hidden">
+            <div className="h-full rounded-full bg-emerald-400 transition-all" style={{ width: `${expected.length ? (inside.length / expected.length) * 100 : 0}%` }} />
+          </div>
+          <div className="grid grid-cols-3 gap-2 mt-3">
+            <Stat n={notIn.length} label="Not in yet" onClick={() => setFilter("notin")} />
+            <Stat n={plusOnes} label="Plus-ones" />
+            <Stat n={requests.length} label="Requests" amber={requests.length > 0} onClick={() => setFilter("requests")} />
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-3xl border border-border/60 bg-secondary/40 p-4">
+          <div className="flex items-end justify-between gap-3">
+            <div>
+              <p className="text-[11px] uppercase tracking-wider text-muted-foreground">Coming</p>
+              <p className="font-heading font-bold text-4xl tabular-nums leading-none mt-1">
+                {expected.length}{capacity ? <span className="text-lg text-muted-foreground font-semibold"> / {capacity}</span> : null}
+              </p>
+            </div>
+            <p className="text-xs text-muted-foreground text-right">
+              {capacity ? <>{Math.max(0, capacity - expected.length)} spaces left<br /></> : null}
+              {plusOnes > 0 && <span className="text-foreground">+{plusOnes} plus-one{plusOnes === 1 ? "" : "s"}</span>}
+            </p>
           </div>
           {capacity && (
-            <div className="h-1.5 rounded-full bg-secondary overflow-hidden">
-              <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${Math.min(100, Math.round((admitted / capacity) * 100))}%` }} />
+            <div className="h-2 rounded-full bg-white/10 mt-3 overflow-hidden flex">
+              <div className="h-full bg-primary" style={{ width: `${Math.min(100, (ticketHolders.length / capacity) * 100)}%` }} />
+              <div className="h-full bg-sky-400" style={{ width: `${Math.min(100, (onList.length / capacity) * 100)}%` }} />
             </div>
           )}
+          <div className="flex gap-4 mt-2 text-[11px] text-muted-foreground">
+            {ticketHolders.length > 0 && <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-primary" /> {ticketHolders.length} with tickets</span>}
+            <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-400" /> {onList.length} on the guestlist</span>
+          </div>
         </div>
+      )}
 
+      {/* Search + filters: stay at the top while the list scrolls. */}
+      <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 px-4 pt-3 pb-2 bg-background/85 backdrop-blur-xl">
         <div className="relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <Input
-            placeholder="Search guests..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="pl-9 bg-secondary/50 border-border h-11 rounded-xl"
-          />
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search guests"
+            placeholder={night ? "Find a guest at the door…" : "Search by name, email or phone"}
+            className="pl-10 bg-secondary/60 border-border h-12 rounded-2xl text-base" />
         </div>
-
-        <SlidingTabs
-          value={activeTab}
-          onChange={(t) => { setGlTab(t); setSelected(new Set()); }}
-          tabs={[
-            { id: "requests", label: "Requests", badge: requests.length },
-            { id: "approved", label: "Approved", badge: approved.length },
-            { id: "checked", label: "In", badge: checkedIn.length },
-            { id: "other", label: "Other" },
-          ]}
-        />
+        <div className="flex gap-1.5 overflow-x-auto mt-2.5 -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {filters.map((f) => (
+            <button key={f.id} type="button" onClick={() => { setFilter(f.id); setTier(null); setSelected(new Set()); }}
+              aria-pressed={activeFilter === f.id}
+              className={cn("shrink-0 h-8 px-3 rounded-full text-xs font-medium flex items-center gap-1.5 border transition-colors",
+                activeFilter === f.id ? "bg-foreground text-background border-foreground" : "border-border text-muted-foreground hover:text-foreground")}>
+              {f.label}
+              <span className={cn("tabular-nums", activeFilter === f.id ? "opacity-50" : f.hot && f.n ? "text-amber-400" : "opacity-60")}>{f.n}</span>
+            </button>
+          ))}
+        </div>
+        {activeFilter === "tickets" && tierNames.length > 1 && (
+          <div className="flex gap-1.5 overflow-x-auto mt-2 -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {tierNames.map((t) => (
+              <button key={t} type="button" onClick={() => setTier(tier === t ? null : t)} aria-pressed={tier === t}
+                className={cn("shrink-0 h-7 px-2.5 rounded-full text-[11px] border",
+                  tier === t ? "bg-primary/20 border-primary text-primary" : "border-border/60 text-muted-foreground")}>
+                {t} · {ticketHolders.filter((g) => g.tier_name === t).length}
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* List */}
-      <div className="pt-3 space-y-2">
-        {activeTab === "requests" && (requests.length === 0 ? <EmptyTab message="No pending requests" /> : (
-          <>
-            {!selectMode && (
-              <div className="flex items-center justify-center gap-2 pb-1">
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full text-emerald-400 bg-emerald-500/10 border border-emerald-500/25">Approve <span className="text-sm leading-none">→</span></span>
-                <span className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-full text-red-400 bg-red-500/10 border border-red-500/25"><span className="text-sm leading-none">←</span> Remove</span>
-              </div>
-            )}
-            {requests.map((g, i) => (
-              <GuestRow key={g.id} {...rowProps(g)} canSwipe onApprove={swipeApprove} onDeny={swipeDeny} nudge={i === 0 && !selectMode} />
+      {showRequestCard && (
+        <button type="button" onClick={() => setFilter("requests")}
+          className="w-full mt-2 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-3 text-left">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-semibold"><span className="text-amber-300">{requests.length} request{requests.length === 1 ? "" : "s"}</span> waiting</p>
+            <span className="text-xs text-amber-300 flex items-center gap-0.5">Review <ChevronRight className="w-3.5 h-3.5" /></span>
+          </div>
+          <div className="flex -space-x-2 mt-2">
+            {requests.slice(0, 6).map((g) => (
+              <span key={g.id} className="rounded-full ring-2 ring-background">
+                <Avatar src={profiles?.[g.guest_email?.toLowerCase()]?.picture} name={g.guest_name || g.guest_email} size="w-7 h-7" textClass="text-[10px]" />
+              </span>
             ))}
-          </>
-        ))}
-        {activeTab === "approved" && (approved.length === 0 ? <EmptyTab message="No approved guests yet" /> : approved.map((g) => <GuestRow key={g.id} {...rowProps(g)} />))}
-        {activeTab === "checked" && (checkedIn.length === 0 ? <EmptyTab message="No check-ins yet" /> : checkedIn.map((g) => <GuestRow key={g.id} {...rowProps(g)} />))}
-        {activeTab === "other" && (
-          <>
-            {waitlist.length > 0 && (
-              <>
-                <p className="text-xs text-muted-foreground uppercase font-semibold px-1">Waitlist</p>
-                {waitlist.map((g) => <GuestRow key={g.id} {...rowProps(g)} canSwipe onApprove={swipeApprove} onDeny={swipeDeny} />)}
+          </div>
+        </button>
+      )}
+
+      {activeFilter === "requests" && requests.length > 1 && !selectMode && (
+        <div className="flex items-center justify-between mt-2 mb-1 px-1">
+          <p className="text-xs text-muted-foreground">Newest first</p>
+          <button type="button" onClick={() => { setSelected(new Set(requests.map((g) => g.id))); setSelectMode(true); }}
+            className="text-xs font-semibold text-emerald-400">Approve several</button>
+        </div>
+      )}
+
+      {/* List */}
+      <div className="mt-2 space-y-1.5">
+        {list.length === 0 && (
+          <div className="py-14 text-center text-sm text-muted-foreground">
+            {q ? (
+              <>No one matches “{search.trim()}”.{" "}
+                <button type="button" className="text-primary font-medium" onClick={() => { setNewGuest((p) => ({ ...p, name: search.trim() })); setAddTab("one"); setAddOpen(true); }}>Add them</button>
               </>
-            )}
-            {denied.length > 0 && (
-              <>
-                <p className="text-xs text-muted-foreground uppercase font-semibold px-1 mt-4">Denied / Revoked</p>
-                {denied.map((g) => <GuestRow key={g.id} {...rowProps(g)} />)}
-              </>
-            )}
-            {waitlist.length === 0 && denied.length === 0 && <EmptyTab message="No waitlisted or denied guests" />}
-          </>
+            ) : EMPTY[activeFilter]}
+          </div>
         )}
+        {list.map((g) => <GuestRow key={g.id} {...rowProps(g)} />)}
       </div>
 
       {/* Bulk action bar (select mode) */}
@@ -672,38 +644,88 @@ export default function GuestlistManagement() {
         </div>
       )}
 
-      {/* Per-guest action sheet */}
-      <Drawer open={!!actionTarget} onOpenChange={(open) => { if (!open) setActionTarget(null); }}>
+      {/* Guest card */}
+      <Drawer open={!!sheet} onOpenChange={(open) => { if (!open) setActionTarget(null); }}>
         <DrawerContent className="bg-card border-border">
-          {actionTarget && (
-            <div className="max-w-lg mx-auto w-full px-4 pb-6 pt-1">
-              <div className="flex items-center gap-3 mb-4">
-                <Avatar src={profiles?.[actionTarget.guest_email?.toLowerCase()]?.picture} name={actionTarget.guest_name || actionTarget.guest_email} size="w-11 h-11" textClass="text-base" />
-                <div className="min-w-0">
-                  <p className="font-heading font-bold truncate">{actionTarget.guest_name || "Guest"}</p>
-                  <p className="text-xs text-muted-foreground truncate">{formatPhoneDisplay(actionTarget.guest_phone) || actionTarget.guest_email}</p>
-                </div>
-              </div>
-              <div className="space-y-2">
-                {actionsFor(actionTarget).map((a) => (
-                  <button
-                    key={a.key}
-                    type="button"
-                    onClick={() => runAction(a.run)}
-                    className={cn(
-                      "w-full flex items-center gap-3 px-3.5 py-3 rounded-xl bg-secondary/50 border border-border/50 text-sm font-semibold transition-colors hover:bg-secondary",
-                      a.tone === "deny" && "text-red-400"
-                    )}
-                  >
-                    <span className={cn("w-8 h-8 rounded-lg grid place-items-center shrink-0", TONE[a.tone])}>
-                      <a.Icon className="w-4 h-4" />
-                    </span>
-                    {a.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+          <DrawerTitle className="sr-only">{sheet?.guest_name || "Guest"}</DrawerTitle>
+          {sheet && (
+            <GuestCard
+              g={sheet}
+              picture={profiles?.[sheet.guest_email?.toLowerCase()]?.picture}
+              inAt={clock(sheet.checked_in_at)}
+              busy={busyKeys.has(sheet.id)}
+              plusOneAllowed={!!event?.plus_one_allowed}
+              actions={actionsFor(sheet)}
+              onRun={runAction}
+              onCheckIn={() => checkIn(sheet, sheet.status === "checked_in")}
+              onApprove={() => updateStatus(sheet, "approved")}
+              onDecline={() => runAction(() => updateStatus(sheet, "denied"))}
+              onPlusOne={() => runAction(() => openPlusOne(sheet))}
+            />
           )}
+        </DrawerContent>
+      </Drawer>
+
+      {/* Add guests */}
+      <Drawer open={addOpen} onOpenChange={setAddOpen}>
+        <DrawerContent className="bg-card border-border">
+          <DrawerTitle className="sr-only">Add guests</DrawerTitle>
+          <div className="max-w-lg mx-auto w-full px-4 pb-6 pt-1 max-h-[80vh] overflow-y-auto">
+            <p className="font-heading font-bold text-lg mb-3">Add guests</p>
+            <div role="tablist" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-secondary/60 border border-border mb-4">
+              {[["friends", "Friends"], ["one", "One person"], ["list", "Paste a list"]].map(([v, l]) => (
+                <button key={v} type="button" role="tab" aria-selected={addTab === v} onClick={() => setAddTab(v)}
+                  className={cn("rounded-lg py-2 text-xs font-medium", addTab === v ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>{l}</button>
+              ))}
+            </div>
+
+            {addTab === "friends" && (friends.length === 0 ? (
+              <p className="text-sm text-muted-foreground text-center py-8">No friends on DoorMan yet. Add people from the Friends tab, or add someone by email.</p>
+            ) : (
+              <div className="space-y-1">
+                {friends.map((f) => {
+                  const added = guests.some((g) => (g.guest_email || "").toLowerCase() === (f.email || "").toLowerCase());
+                  const inviting = busyKeys.has(f.email);
+                  return (
+                    <div key={f.email} className="flex items-center gap-3 px-1 py-1.5">
+                      <Avatar src={f.picture} name={f.name || f.email} size="w-9 h-9" textClass="text-xs" />
+                      <span className="flex-1 text-sm font-medium truncate">{f.name || f.email}</span>
+                      <button type="button" onClick={() => addFriendToGuestlist(f)} disabled={added || inviting}
+                        className={cn("h-8 px-3 rounded-full text-xs font-semibold", added || inviting ? "bg-secondary text-muted-foreground" : "bg-primary text-primary-foreground")}>
+                        {added ? "Added" : inviting ? "Adding…" : "Add"}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+
+            {addTab === "one" && (
+              <div className="space-y-2.5">
+                <Input placeholder="Name" value={newGuest.name} onChange={(e) => setNewGuest((p) => ({ ...p, name: e.target.value }))} className="bg-secondary/50 border-border h-12 rounded-xl" />
+                <Input placeholder="Email" type="email" value={newGuest.email} onChange={(e) => setNewGuest((p) => ({ ...p, email: e.target.value }))} className="bg-secondary/50 border-border h-12 rounded-xl" />
+                <PhoneInput value={newGuest.phone} onChange={(v) => setNewGuest((p) => ({ ...p, phone: v }))} placeholder="Phone" className="h-12" />
+                <p className="text-[11px] text-muted-foreground">An email or a phone number is needed. With an email they get their pass by email.</p>
+                <Button className="w-full h-12 rounded-xl" onClick={addGuest} disabled={adding}>{adding ? "Adding…" : "Add to guestlist"}</Button>
+              </div>
+            )}
+
+            {addTab === "list" && (
+              <div className="space-y-2.5">
+                <textarea value={importText} onChange={(e) => setImportText(e.target.value)} rows={5}
+                  placeholder={"One per line: name, email\nMaya Osei, maya@example.com\ntom@example.com"}
+                  className="w-full bg-secondary/50 border border-border rounded-xl p-3 text-sm resize-none outline-none focus:border-primary/50" />
+                <div className="flex gap-2">
+                  <Button className="flex-1 h-12 rounded-xl" onClick={() => importGuests(parseGuestLines(importText))} disabled={importing || !importText.trim()}>
+                    {importing ? "Adding…" : importCount ? `Add ${importCount} guest${importCount === 1 ? "" : "s"}` : "Add guests"}
+                  </Button>
+                  <Button variant="outline" className="h-12 rounded-xl" onClick={() => csvRef.current?.click()} disabled={importing}>Upload CSV</Button>
+                </div>
+                <input ref={csvRef} type="file" accept=".csv,text/csv" hidden onChange={onCsvFile} />
+                <p className="text-[11px] text-muted-foreground">Matches accounts by email and skips anyone already on the list.</p>
+              </div>
+            )}
+          </div>
         </DrawerContent>
       </Drawer>
 
@@ -715,16 +737,14 @@ export default function GuestlistManagement() {
             </AlertDialogTitle>
             <AlertDialogDescription>
               Their QR pass will stop working at the door and they will see it as
-              revoked. You can re-approve them later from the Other tab.
+              revoked. You can re-approve them later under Waitlist & removed.
+              {revokeTarget?.order_id ? " This does not refund their ticket." : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={revoking}>Keep pass</AlertDialogCancel>
-            <AlertDialogAction
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              disabled={revoking}
-              onClick={(e) => { e.preventDefault(); confirmRevoke(); }}
-            >
+            <AlertDialogAction className="bg-destructive text-destructive-foreground hover:bg-destructive/90" disabled={revoking}
+              onClick={(e) => { e.preventDefault(); confirmRevoke(); }}>
               {revoking ? "Revoking..." : "Revoke pass"}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -735,23 +755,15 @@ export default function GuestlistManagement() {
       <Dialog open={!!plusOneTarget} onOpenChange={(open) => { if (!open && !savingPlusOne) setPlusOneTarget(null); }}>
         <DialogContent className="bg-card border-border max-w-sm rounded-xl">
           <DialogHeader>
-            <DialogTitle className="font-heading">
-              {plusOneTarget?.plus_one ? "Edit plus-one" : "Add a plus-one"}
-            </DialogTitle>
+            <DialogTitle className="font-heading">{plusOneTarget?.plus_one ? "Edit plus-one" : "Add a plus-one"}</DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
             <p className="text-sm text-muted-foreground">
               Who is {plusOneTarget?.guest_name || "this guest"} bringing? They'll be admitted together as one guest.
             </p>
-            <Input
-              autoFocus
-              placeholder="Plus-one's name (optional)"
-              value={plusOneName}
-              maxLength={80}
-              onChange={(e) => setPlusOneName(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") savePlusOne(); }}
-              className="bg-secondary/50 border-border h-11 rounded-xl"
-            />
+            <Input autoFocus placeholder="Plus-one's name (optional)" value={plusOneName} maxLength={80}
+              onChange={(e) => setPlusOneName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") savePlusOne(); }}
+              className="bg-secondary/50 border-border h-11 rounded-xl" />
             <Button className="w-full h-11 rounded-xl bg-primary" onClick={savePlusOne} disabled={savingPlusOne}>
               {savingPlusOne ? "Saving..." : plusOneTarget?.plus_one ? "Save" : "Add plus-one"}
             </Button>
@@ -766,11 +778,7 @@ export default function GuestlistManagement() {
 
       {viewProfile && (
         <FriendProfile
-          friend={{
-            email: viewProfile.guest_email,
-            name: viewProfile.guest_name,
-            picture: profiles?.[viewProfile.guest_email?.toLowerCase()]?.picture,
-          }}
+          friend={{ email: viewProfile.guest_email, name: viewProfile.guest_name, picture: profiles?.[viewProfile.guest_email?.toLowerCase()]?.picture }}
           myEmail={me?.email}
           myFriends={friends}
           onClose={() => setViewProfile(null)}
@@ -780,117 +788,89 @@ export default function GuestlistManagement() {
   );
 }
 
-function EmptyTab({ message }) {
+const GOING = ["approved", "invited", "checked_in"];
+
+const EMPTY = {
+  all: "No one on the list yet. Tap Add to invite people.",
+  notin: "Everyone is in.",
+  in: "No one is checked in yet.",
+  requests: "No requests waiting.",
+  tickets: "No tickets sold yet.",
+  list: "No one on the guestlist yet.",
+  other: "No one on the waitlist or removed.",
+};
+
+// The door view (live counts, check-in buttons) is on from 6 hours before the
+// start until 6 hours after the end (or 12 hours after the start with no end).
+function isEventNight(event) {
+  const start = eventStartTs(event);
+  if (start == null) return false;
+  const end = eventEndTs(event) ?? start + 6 * 3600e3;
+  const now = Date.now();
+  return now >= start - 6 * 3600e3 && now <= end + 6 * 3600e3;
+}
+
+// Check-ins per 15 minutes over the last two hours.
+function Arrivals({ guests }) {
+  const now = Date.now();
+  const bins = Array(8).fill(0);
+  for (const g of guests) {
+    const t = g.checked_in_at ? new Date(g.checked_in_at).getTime() : NaN;
+    const i = 7 - Math.floor((now - t) / (15 * 60e3));
+    if (i >= 0 && i < 8) bins[i]++;
+  }
+  const max = Math.max(1, ...bins);
+  if (!bins.some(Boolean)) return null;
   return (
-    <div className="py-12 text-center">
-      <p className="text-sm text-muted-foreground">{message}</p>
+    <div className="text-right shrink-0" aria-label={`${bins[7]} checked in in the last 15 minutes`}>
+      <div className="flex items-end gap-0.5 h-9 justify-end">
+        {bins.map((b, i) => (
+          <div key={i} className={cn("w-2 rounded-sm", i === 7 ? "bg-emerald-400" : "bg-emerald-400/40")} style={{ height: `${Math.max(6, (b / max) * 100)}%` }} />
+        ))}
+      </div>
+      <p className="text-[10px] text-muted-foreground mt-1">{bins[7] ? `+${bins[7]} in the last 15 min` : "Arrivals, last 2 hours"}</p>
     </div>
   );
 }
 
-// A guest row. Tap opens the action sheet (or toggles selection in select
-// mode). When canSwipe, a horizontal drag reveals Approve (right) / Remove
-// (left) and commits past a threshold. The opaque card hides the action layers
-// at rest; vertical drags fall through to page scroll (touch-action: pan-y).
-function GuestRow({ guest: g, picture, selectMode, selected, onOpen, onToggle, canSwipe = false, onApprove = (_g) => {}, onDeny = (_g) => {}, nudge = false }) {
-  const fg = useRef(null);
-  const apRef = useRef(null);
-  const dnRef = useRef(null);
-  const drag = useRef({ x: 0, y: 0, dir: null, active: false, moved: false });
-  const sub = formatPhoneDisplay(g.guest_phone) || g.guest_email || "No contact details";
-
-  // One-time teaching nudge on the first request row: flash Approve then Remove.
-  useEffect(() => {
-    if (!nudge || !canSwipe) return;
-    const rm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const f = fg.current, ap = apRef.current, dn = dnRef.current;
-    if (rm || !f || !ap || !dn) return;
-    f.style.transition = "transform .3s ease";
-    const timers = [
-      setTimeout(() => { ap.style.opacity = "1"; f.style.transform = "translateX(56px)"; }, 450),
-      setTimeout(() => { f.style.transform = "translateX(0)"; }, 920),
-      setTimeout(() => { ap.style.opacity = "0"; }, 1220),
-      setTimeout(() => { dn.style.opacity = "1"; f.style.transform = "translateX(-56px)"; }, 1360),
-      setTimeout(() => { f.style.transform = "translateX(0)"; }, 1830),
-      setTimeout(() => { dn.style.opacity = "0"; }, 2130),
-    ];
-    return () => timers.forEach(clearTimeout);
-  }, [nudge, canSwipe]);
-
-  const reveal = (dx) => {
-    if (apRef.current) apRef.current.style.opacity = dx > 0 ? "1" : "0";
-    if (dnRef.current) dnRef.current.style.opacity = dx < 0 ? "1" : "0";
-  };
-  const snapBack = () => {
-    const f = fg.current; if (!f) return;
-    f.style.transition = "transform .2s ease";
-    f.style.transform = "translateX(0)";
-    reveal(0);
-  };
-
-  const onDown = (e) => {
-    if (selectMode || !canSwipe) return;
-    drag.current = { x: e.clientX, y: e.clientY, dir: null, active: true, moved: false };
-    if (fg.current) fg.current.style.transition = "none";
-  };
-  const onMove = (e) => {
-    const d = drag.current; if (!d.active) return;
-    const dx = e.clientX - d.x, dy = e.clientY - d.y;
-    if (d.dir === null) {
-      if (Math.abs(dx) > 6 && Math.abs(dx) > Math.abs(dy)) {
-        d.dir = "h";
-        try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
-      } else if (Math.abs(dy) > 6) { d.dir = "v"; d.active = false; return; }
-      else return;
-    }
-    d.moved = true;
-    e.preventDefault();
-    if (fg.current) fg.current.style.transform = `translateX(${dx}px)`;
-    reveal(dx);
-  };
-  const onUp = (e) => {
-    const d = drag.current; if (!d.active) return;
-    const dx = e.clientX - d.x;
-    d.active = false;
-    if (d.dir === "h" && Math.abs(dx) > 88) {
-      const approve = dx > 0;
-      const f = fg.current;
-      if (f) { f.style.transition = "transform .18s ease"; f.style.transform = `translateX(${approve ? "110%" : "-110%"})`; }
-      setTimeout(() => (approve ? onApprove(g) : onDeny(g)), 170);
-    } else if (d.dir === "h") {
-      snapBack();
-    }
-  };
-  const onClick = () => {
-    if (selectMode) { onToggle(g); return; }
-    if (canSwipe && drag.current.moved) { drag.current.moved = false; return; } // was a swipe, not a tap
-    onOpen(g);
-  };
-
+function Stat({ n, label, amber = false, onClick = undefined }) {
   return (
-    <div className="relative rounded-xl overflow-hidden">
-      {canSwipe && !selectMode && (
-        <>
-          <div ref={apRef} className="absolute inset-0 flex items-center justify-start gap-2 px-5 bg-emerald-600 text-white text-sm font-semibold opacity-0 transition-opacity pointer-events-none">
-            <Check className="w-4 h-4" /> Approve
-          </div>
-          <div ref={dnRef} className="absolute inset-0 flex items-center justify-end gap-2 px-5 bg-red-600 text-white text-sm font-semibold opacity-0 transition-opacity pointer-events-none">
-            Remove <X className="w-4 h-4" />
-          </div>
-        </>
-      )}
-      <div
-        ref={fg}
-        role="button"
-        tabIndex={0}
-        onPointerDown={onDown}
-        onPointerMove={onMove}
-        onPointerUp={onUp}
-        onPointerCancel={snapBack}
-        onClick={onClick}
-        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onClick(); } }}
-        className="relative w-full flex items-center gap-3 p-3 rounded-xl bg-card border border-border/60 text-left touch-pan-y select-none cursor-pointer hover:border-border"
-      >
+    <button type="button" onClick={onClick} disabled={!onClick} className="rounded-xl bg-black/20 border border-white/5 px-2.5 py-2 text-left">
+      <p className={cn("font-heading font-bold text-lg tabular-nums leading-none", amber && "text-amber-300")}>{n}</p>
+      <p className="text-[10px] text-muted-foreground mt-1">{label}</p>
+    </button>
+  );
+}
+
+function ago(ts) {
+  const m = Math.max(0, Math.round((Date.now() - new Date(ts).getTime()) / 60e3));
+  if (m < 60) return `${m || 1}m`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h}h` : `${Math.round(h / 24)}d`;
+}
+
+// The line under a guest's name: how they got on the list.
+function guestLine(g) {
+  if (g.status === "requested") return { Icon: Clock, text: `Asked ${g.created_date || g.created_at ? `${ago(g.created_date || g.created_at)} ago` : "to come"}`, cls: "text-amber-300" };
+  if (g.status === "waitlist") return { Icon: Clock, text: "Waitlist", cls: "text-muted-foreground" };
+  if (g.status === "denied") return { Icon: X, text: "Removed", cls: "text-muted-foreground" };
+  if (g.status === "revoked") return { Icon: X, text: "Pass revoked", cls: "text-muted-foreground" };
+  if (g.order_id) return { Icon: Ticket, text: g.tier_name || "Ticket", cls: "text-violet-300" };
+  if (g.source === "invite_link") return { Icon: Link2, text: "Joined with your invite link", cls: "text-sky-300" };
+  if (g.source === "partiful") return { Icon: Mail, text: "Imported", cls: "text-sky-300" };
+  return { Icon: Mail, text: "On the guestlist", cls: "text-sky-300" };
+}
+
+function GuestRow({ guest: g, picture, selectMode, selected, busy, night, inAt, onOpen, onToggle, onCheckIn, onApprove, onDecline }) {
+  const line = guestLine(g);
+  const isIn = g.status === "checked_in";
+  const canCheckIn = night && ["approved", "invited", "checked_in"].includes(g.status);
+  const decide = g.status === "requested" || g.status === "waitlist";
+  return (
+    <div className={cn("flex items-center gap-3 rounded-2xl px-3 py-2.5 border",
+      isIn ? "bg-emerald-500/[0.04] border-emerald-500/15" : "bg-secondary/30 border-border/40",
+      ["denied", "revoked"].includes(g.status) && "opacity-60")}>
+      <button type="button" onClick={() => (selectMode ? onToggle(g) : onOpen(g))} className="flex items-center gap-3 flex-1 min-w-0 text-left">
         {selectMode ? (
           <span className={cn("w-10 h-10 rounded-full border-2 grid place-items-center shrink-0 transition-colors", selected ? "bg-primary border-primary text-primary-foreground" : "border-border")}>
             {selected && <Check className="w-5 h-5" />}
@@ -898,18 +878,122 @@ function GuestRow({ guest: g, picture, selectMode, selected, onOpen, onToggle, c
         ) : (
           <Avatar src={picture} name={g.guest_name || g.guest_email} size="w-10 h-10" textClass="text-sm" />
         )}
-        <div className="flex-1 min-w-0">
-          <p className="font-semibold text-sm text-foreground truncate">{g.guest_name || "Unknown"}</p>
-          <p className="text-xs text-muted-foreground truncate">{sub}</p>
-          {g.plus_one && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-accent mt-0.5 truncate">
-              <UserPlus className="w-3 h-3 shrink-0" />
-              <span className="truncate">{g.plus_one_name ? `+1 · ${g.plus_one_name}` : "+1"}</span>
-            </span>
-          )}
+        <div className="min-w-0">
+          <p className="text-[15px] font-semibold truncate flex items-center gap-1.5">
+            <span className="truncate">{g.guest_name || g.guest_email || "Guest"}</span>
+            {g.plus_one && <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-white/10 text-white/80">+1</span>}
+          </p>
+          <p className={cn("text-xs truncate flex items-center gap-1", line.cls)}>
+            <line.Icon className="w-3 h-3 shrink-0" /> <span className="truncate">{line.text}</span>
+          </p>
         </div>
-        {!selectMode && <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />}
+      </button>
+      {selectMode ? null : decide ? (
+        <div className="flex gap-1.5 shrink-0">
+          <button type="button" onClick={() => onDecline(g)} disabled={busy} aria-label={`Remove ${g.guest_name || "guest"}`}
+            className="w-10 h-10 rounded-full border border-border grid place-items-center text-muted-foreground hover:text-red-400 disabled:opacity-40">
+            <X className="w-4 h-4" />
+          </button>
+          <button type="button" onClick={() => onApprove(g)} disabled={busy} aria-label={`Approve ${g.guest_name || "guest"}`}
+            className="w-10 h-10 rounded-full bg-emerald-500 text-black grid place-items-center disabled:opacity-40">
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-5 h-5" />}
+          </button>
+        </div>
+      ) : canCheckIn ? (
+        isIn ? (
+          <button type="button" onClick={() => onOpen(g)} className="shrink-0 text-right" aria-label={`${g.guest_name || "Guest"} checked in at ${inAt}`}>
+            <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1 justify-end"><Check className="w-3.5 h-3.5" /> In</span>
+            <span className="text-[10px] text-muted-foreground tabular-nums">{inAt}</span>
+          </button>
+        ) : (
+          <button type="button" onClick={() => onCheckIn(g)} disabled={busy}
+            className="shrink-0 h-9 min-w-[84px] px-3.5 rounded-full bg-foreground text-background text-xs font-bold disabled:opacity-50 grid place-items-center">
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : "Check in"}
+          </button>
+        )
+      ) : (
+        <button type="button" onClick={() => onOpen(g)} className="p-1 text-muted-foreground shrink-0" aria-label="Open">
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+function GuestCard({ g, picture, inAt, busy, plusOneAllowed, actions, onRun, onCheckIn, onApprove, onDecline, onPlusOne }) {
+  const line = guestLine(g);
+  const going = ["approved", "invited", "checked_in"].includes(g.status);
+  const isIn = g.status === "checked_in";
+  const decide = ["requested", "waitlist", "denied", "revoked"].includes(g.status);
+  const contact = [g.guest_email, formatPhoneDisplay(g.guest_phone)].filter(Boolean).join(" · ");
+  // The big buttons cover check-in, approve and remove; the rest stay as a list.
+  const rest = actions.filter((a) => !["checkin", "undo", "approve", "plus", ...(g.status === "requested" || g.status === "waitlist" ? ["deny"] : [])].includes(a.key));
+  return (
+    <div className="max-w-lg mx-auto w-full px-4 pb-6 pt-1 max-h-[80vh] overflow-y-auto">
+      <div className="flex items-center gap-3">
+        <Avatar src={picture} name={g.guest_name || g.guest_email} size="w-14 h-14" textClass="text-lg" />
+        <div className="min-w-0 flex-1">
+          <p className="font-heading font-bold text-xl truncate">{g.guest_name || "Guest"}</p>
+          <p className={cn("text-xs flex items-center gap-1", line.cls)}><line.Icon className="w-3 h-3" /> {line.text}</p>
+        </div>
+        {isIn && <span className="shrink-0 text-xs font-semibold px-2 py-1 rounded-full bg-emerald-500/15 text-emerald-300">In · {inAt}</span>}
       </div>
+
+      {going && (
+        <button type="button" onClick={onCheckIn} disabled={busy}
+          className={cn("w-full h-14 rounded-2xl mt-5 font-heading font-bold text-[16px] flex items-center justify-center gap-2 disabled:opacity-60",
+            isIn ? "bg-secondary text-foreground" : "bg-emerald-500 text-black")}>
+          {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : isIn ? <><RotateCcw className="w-5 h-5" /> Undo check-in</> : <><Check className="w-5 h-5" /> Check in{g.plus_one ? " with +1" : ""}</>}
+        </button>
+      )}
+      {decide && (
+        <div className={cn("grid gap-2 mt-5", g.status === "requested" || g.status === "waitlist" ? "grid-cols-2" : "grid-cols-1")}>
+          {(g.status === "requested" || g.status === "waitlist") && (
+            <button type="button" onClick={onDecline} disabled={busy} className="h-12 rounded-2xl border border-border font-semibold">Remove</button>
+          )}
+          <button type="button" onClick={onApprove} disabled={busy} className="h-12 rounded-2xl bg-emerald-500 text-black font-semibold">
+            {g.status === "denied" || g.status === "revoked" ? "Re-approve" : "Approve"}
+          </button>
+        </div>
+      )}
+
+      <div className="mt-5 rounded-2xl bg-secondary/40 border border-border/60 divide-y divide-border/60 text-sm">
+        {g.order_id && <InfoRow label="Ticket" value={g.tier_name || "Ticket"} />}
+        {contact && <InfoRow label="Contact" value={contact} />}
+        {(plusOneAllowed || g.plus_one) && (
+          <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+            <span className="text-muted-foreground">Plus-one</span>
+            {g.status === "checked_in"
+              ? <span>{g.plus_one ? g.plus_one_name || "Yes" : "None"}</span>
+              : (
+                <button type="button" onClick={onPlusOne} className={cn("flex items-center gap-1 font-medium", g.plus_one ? "" : "text-primary")}>
+                  {g.plus_one ? <>{g.plus_one_name || "Yes"} <ChevronRight className="w-3.5 h-3.5 text-muted-foreground" /></> : <><Plus className="w-3.5 h-3.5" /> Add</>}
+                </button>
+              )}
+          </div>
+        )}
+      </div>
+
+      {rest.length > 0 && (
+        <div className="mt-3 space-y-1.5">
+          {rest.map((a) => (
+            <button key={a.key} type="button" onClick={() => onRun(a.run)}
+              className={cn("w-full flex items-center gap-3 px-3.5 py-3 rounded-xl border border-border/50 text-sm font-medium hover:bg-secondary/60",
+                a.tone === "deny" && "text-red-400 border-red-500/25")}>
+              <a.Icon className="w-4 h-4" /> {a.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InfoRow({ label, value }) {
+  return (
+    <div className="flex items-center justify-between gap-3 px-3.5 py-3">
+      <span className="text-muted-foreground shrink-0">{label}</span>
+      <span className="truncate text-right">{value}</span>
     </div>
   );
 }
