@@ -2,17 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { api } from "@/api/data";
 import {
-  X, Camera, Loader2, CalendarDays, MapPin, AlignLeft, ChevronRight, Plus, Trash2,
-  ScanLine, Clock, CreditCard, Check,
+  X, Camera, Loader2, CalendarDays, MapPin, AlignLeft, ChevronRight, Plus, Trash2, CreditCard, Check,
 } from "lucide-react";
-import { formatReleaseAt, localInputToReleaseAt } from "@/lib/tiers";
+import CreateTickets, { blankTicket, ticketComplete, saveDraftTickets } from "@/components/createEvent/CreateTickets";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
 import { useStripeStatus } from "@/hooks/useStripeStatus";
-import TierPriceWarning from "@/components/TierPriceWarning";
 import { useBusinessStripeStatus } from "@/hooks/useBusinessStripeStatus";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
 import { EVENT_CURRENCIES, currencySymbol } from "@/lib/money";
@@ -119,32 +117,13 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
     setPromoters((prev) => prev.filter((_, idx) => idx !== i));
   }
 
-  const [tiers, setTiers] = useState([]);
-  const [newTier, setNewTier] = useState({ name: "", description: "", price: "", quantity: "", release_at: "", door_only: false });
+  // Ticket drafts (components/createEvent/CreateTickets): saved on publish.
+  const [tiers, setTiers] = useState(() => [blankTicket()]);
 
   // A new event always starts on the default platform fee (only an admin can
   // give an event its own, afterwards).
   const { fee } = useEventFee({ currency: form.currency });
-  const newTierTooLow =!!tierPriceProblem(newTier.price, form.fee_mode, form.currency, fee);
-
-  function addTier() {
-    if (!newTier.name || newTier.price === "" || newTier.quantity === "" || newTierTooLow) return;
-    setTiers((prev) => [...prev, {
-      name: newTier.name,
-      description: newTier.description.trim(),
-      price: Number(newTier.price),
-      quantity: Number(newTier.quantity),
-      // Door tier: hidden from the event page, sold only via the scanner QR.
-      door_only: newTier.door_only,
-      // Optional scheduled release (ISO); null = on sale the moment it exists.
-      release_at: localInputToReleaseAt(newTier.release_at),
-    }]);
-    setNewTier({ name: "", description: "", price: "", quantity: "", release_at: "", door_only: false });
-  }
-
-  function removeTier(i) {
-    setTiers((prev) => prev.filter((_, idx) => idx !== i));
-  }
+  const readyTickets = tiers.filter(ticketComplete);
 
   function handleCoverPhoto(url) {
     setCoverPreview(url);
@@ -159,7 +138,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
 
     // The host can change fee mode or currency after adding a tier. Tier saves
     // below ignore errors, so a rejected tier would vanish without a word.
-    if (form.is_paid && tiers.some((t) => tierPriceProblem(t.price, form.fee_mode, form.currency, fee))) {
+    if (form.is_paid && readyTickets.some((t) => tierPriceProblem(t.price, form.fee_mode, form.currency, fee))) {
       // A toast, because the page's error banner is off-screen from these buttons.
       toast({ title: "A ticket tier is below the minimum price", description: "Change its price or remove it before continuing.", variant: "destructive" });
       return;
@@ -200,26 +179,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
 
       // Create ticket tiers entered during setup. The event already exists by
       // now, so a refused tier doesn't stop it: the host is told below instead.
-      const failedTiers = [];
-      for (const t of tiers) {
-        if (!t.name) continue;
-        try {
-          await api.entities.TicketTier.create({
-            event_id: event.id,
-            name: t.name,
-            description: t.description || null,
-            price: t.price,
-            quantity: t.quantity,
-            sold: 0,
-            sales_status: "open",
-            sort_order: 0,
-            door_only: t.door_only ?? false,
-            release_at: t.release_at ?? null,
-          });
-        } catch (e) {
-          failedTiers.push(`${t.name}: ${e?.message || "could not be saved"}`);
-        }
-      }
+      const failedTiers = form.is_paid ? await saveDraftTickets(api, event.id, tiers) : [];
 
       // Create promoters entered during setup
       for (const p of promoters) {
@@ -270,7 +230,6 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
   // Optional fields revealed by their "+" chip (or already filled in).
   const [shown, setShown] = useState({});
   const extraShown = (k) => shown[k] || !!String(form[k] ?? "").trim();
-  const [addingTier, setAddingTier] = useState(false);
   const [addingPromoter, setAddingPromoter] = useState(false);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef(null);
@@ -288,7 +247,9 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
   }
 
   const sym = currencySymbol(form.currency);
-  const ready = !!(form.title.trim() && form.date && form.start_time);
+  const basicsReady = !!(form.title.trim() && form.date && form.start_time);
+  // A paid event publishes with at least one complete ticket (a draft doesn't need one).
+  const ready = basicsReady && (!form.is_paid || readyTickets.length > 0);
   const preset = COVERS.find((c) => c.id === coverId);
   const hostName = business ? business.business_name : me?.full_name;
   const hostPicture = business ? business.business_picture : me?.profile_picture;
@@ -460,73 +421,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
               </div>
             )}
 
-            <div className="rounded-2xl bg-secondary/40 border border-border/60 overflow-hidden divide-y divide-border/60">
-              {tiers.map((t, i) => (
-                <div key={i} className="flex items-center gap-3 px-4 py-3">
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[15px] font-semibold flex items-center gap-1.5">
-                      <span className="truncate">{t.name}</span>
-                      {t.door_only && (
-                        <span className="shrink-0 inline-flex items-center gap-1 rounded-full border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-mono uppercase tracking-wider text-amber-400">
-                          <ScanLine className="w-2.5 h-2.5" /> Door
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {t.quantity} tickets · {t.release_at ? `on sale ${formatReleaseAt(t.release_at)}` : "on sale when published"}
-                    </p>
-                    {t.description && <p className="text-xs text-muted-foreground whitespace-pre-line break-words mt-0.5">{t.description}</p>}
-                    <TierPriceWarning price={t.price} currency={form.currency} feeMode={form.fee_mode} fee={fee} className="mt-2" />
-                  </div>
-                  <p className="font-heading font-bold text-[17px]">{sym}{Number(t.price).toFixed(Number.isInteger(Number(t.price)) ? 0 : 2)}</p>
-                  <button type="button" onClick={() => removeTier(i)} aria-label={`Remove ${t.name}`}
-                    className="text-muted-foreground hover:text-destructive p-1 flex-shrink-0">
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
-
-              {addingTier ? (
-                <div className="p-4 space-y-2">
-                  <Input placeholder="Ticket name, e.g. Early bird" value={newTier.name} autoFocus
-                    onChange={(e) => setNewTier((s) => ({ ...s, name: e.target.value }))} className="h-11 rounded-xl bg-background/60" />
-                  <div className="grid grid-cols-2 gap-2">
-                    <Input type="number" placeholder={`Price (${sym})`} value={newTier.price}
-                      onChange={(e) => setNewTier((s) => ({ ...s, price: e.target.value }))} className="h-11 rounded-xl bg-background/60" />
-                    <Input type="number" placeholder="How many" value={newTier.quantity}
-                      onChange={(e) => setNewTier((s) => ({ ...s, quantity: e.target.value }))} className="h-11 rounded-xl bg-background/60" />
-                  </div>
-                  <TierPriceWarning price={newTier.price} currency={form.currency} feeMode={form.fee_mode} fee={fee} />
-                  <Textarea placeholder="Description (optional), e.g. Includes a welcome drink" value={newTier.description}
-                    onChange={(e) => setNewTier((s) => ({ ...s, description: e.target.value }))} maxLength={280} rows={2}
-                    className="rounded-xl bg-background/60 resize-none" />
-                  <label className="block text-[11px] text-muted-foreground">
-                    <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> Goes on sale (optional, your local time)</span>
-                    <input type="datetime-local" value={newTier.release_at}
-                      onChange={(e) => setNewTier((s) => ({ ...s, release_at: e.target.value }))}
-                      className="mt-1 flex h-11 w-full rounded-xl border border-input bg-background/60 px-3 text-base md:text-sm [color-scheme:dark]" />
-                  </label>
-                  <ToggleRow title="Door only" hint="Hidden from the event page; sold through the scanner's door QR"
-                    checked={newTier.door_only} onChange={(v) => setNewTier((s) => ({ ...s, door_only: v }))} />
-                  <div className="flex gap-2 pt-1">
-                    <Button type="button" variant="ghost" className="flex-1 h-11 rounded-xl"
-                      onClick={() => { setAddingTier(false); setNewTier({ name: "", description: "", price: "", quantity: "", release_at: "", door_only: false }); }}>
-                      Cancel
-                    </Button>
-                    <Button type="button" className="flex-1 h-11 rounded-xl"
-                      disabled={!newTier.name || newTier.price === "" || newTier.quantity === "" || newTierTooLow}
-                      onClick={() => { addTier(); setAddingTier(false); }}>
-                      Add ticket
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <button type="button" onClick={() => setAddingTier(true)}
-                  className="w-full flex items-center gap-2 px-4 py-3.5 text-sm font-semibold text-primary hover:bg-secondary/40 transition-colors">
-                  <Plus className="w-4 h-4" /> {tiers.length ? "Add another ticket type" : "Add a ticket type"}
-                </button>
-              )}
-            </div>
+            <CreateTickets tickets={tiers} onChange={setTiers} currency={form.currency} sym={sym} feeMode={form.fee_mode} fee={fee} />
 
             <div className="flex items-center justify-between gap-3 px-1">
               <div className="min-w-0">
@@ -661,7 +556,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
           <Button onClick={() => handleSubmit("published")} disabled={saving || !ready}
             className={`w-full h-14 rounded-2xl font-heading font-bold text-[17px] gap-2 ${ready ? "shadow-lg shadow-primary/30" : "bg-secondary text-muted-foreground disabled:opacity-100"}`}>
             {saving ? <Loader2 className="w-5 h-5 animate-spin" /> : ready ? <Check className="w-5 h-5" /> : null}
-            {saving ? "Publishing…" : !ready ? "Add a name and date to publish" : form.is_paid ? "Publish and start selling" : "Publish event"}
+            {saving ? "Publishing…" : !basicsReady ? "Add a name and date to publish" : !ready ? "Add a ticket to publish" : form.is_paid ? "Publish and start selling" : "Publish event"}
           </Button>
         </div>
       </div>
