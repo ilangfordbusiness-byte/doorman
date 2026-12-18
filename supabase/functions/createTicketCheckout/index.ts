@@ -27,7 +27,13 @@ Deno.serve(async (req) => {
 
     const { data: tier } = await svc.from('ticket_tiers').select('*').eq('id', tier_id).single();
     if (!tier) return json({ error: 'Ticket tier not found' }, 404);
+    // 'waiting': opens when another tier sells out (release rules).
+    if (tier.sales_status === 'waiting') return json({ error: 'This tier is not on sale yet' }, 400);
     if (tier.sales_status !== 'open') return json({ error: 'This tier is sold out' }, 400);
+    // Sales end time: reserve_tier_seats enforces the same rule in the database.
+    if (tier.sales_end_at && new Date(tier.sales_end_at).getTime() <= Date.now()) {
+      return json({ error: 'Sales for this tier have ended' }, 400);
+    }
     // Scheduled release: not buyable until release_at. reserve_tier_seats
     // enforces the same rule in the database; this is the friendly message.
     if (tier.release_at && new Date(tier.release_at).getTime() > Date.now()) {

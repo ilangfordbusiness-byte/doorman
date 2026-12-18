@@ -28,6 +28,80 @@ function normalizeDescription(raw: unknown): { value: string | null; error?: str
   return { value: text };
 }
 
+// Optional time a tier stops selling. Same shape as parseReleaseAt.
+function parseSalesEndAt(raw: unknown): { value?: string | null; error?: string } {
+  if (raw === undefined) return {};
+  if (raw === null || raw === '') return { value: null };
+  const d = new Date(String(raw));
+  if (Number.isNaN(d.getTime())) return { error: 'Invalid sales end time' };
+  return { value: d.toISOString() };
+}
+
+const soldOut = (t: { sold: number; quantity: number; sales_status: string }) =>
+  t.sales_status === 'sold_out' || (Number(t.quantity) > 0 && Number(t.sold) >= Number(t.quantity));
+
+// Release rules (migration 20261222120000_tier_release_rules.sql). Checks the
+// tier it opens after and the tiers it ends belong to this event, and that
+// "opens after" does not loop back to the tier itself. Returns the clean
+// values, or an error message for the host.
+// deno-lint-ignore no-explicit-any
+async function checkRules(svc: any, eventId: string, tierId: string | null, body: any): Promise<{
+  error?: string; after?: string | null; ends?: string[];
+}> {
+  const out: { after?: string | null; ends?: string[] } = {};
+  if ('opens_after_tier_id' in body) {
+    const after = body.opens_after_tier_id ? String(body.opens_after_tier_id) : null;
+    if (after) {
+      if (after === tierId) return { error: "A tier can't open after itself." };
+      // Walk the chain: the tier it waits for must not (in the end) wait for this one.
+      let cur: string | null = after;
+      for (let i = 0; cur && i < 50; i++) {
+        const { data: t } = await svc.from('ticket_tiers')
+          .select('id, event_id, opens_after_tier_id').eq('id', cur).maybeSingle();
+        if (!t || t.event_id !== eventId) return { error: 'That tier is not part of this event.' };
+        if (tierId && t.opens_after_tier_id === tierId) {
+          return { error: 'Those two tiers would wait for each other. Pick a different tier.' };
+        }
+        cur = t.opens_after_tier_id;
+      }
+    }
+    out.after = after;
+  }
+  if ('end_tier_ids' in body) {
+    const ids = Array.isArray(body.end_tier_ids) ? [...new Set<string>(body.end_tier_ids.map(String))] : [];
+    const wanted = ids.filter((id) => id !== tierId);
+    if (wanted.length) {
+      const { data: rows } = await svc.from('ticket_tiers').select('id').eq('event_id', eventId).in('id', wanted);
+      if ((rows ?? []).length !== wanted.length) return { error: 'One of the tiers to end is not part of this event.' };
+    }
+    out.ends = wanted;
+  }
+  return out;
+}
+
+// Runs a tier's opening (and its rules) when it should be on sale now: on sale
+// with its release time passed, or waiting with its fallback time passed or the
+// tier it waits for already sold out. The database does it once (opened_at).
+// deno-lint-ignore no-explicit-any
+async function openIfDue(svc: any, tierId: string) {
+  const { data: t } = await svc.from('ticket_tiers')
+    .select('id, sales_status, release_at, opened_at, opens_after_tier_id').eq('id', tierId).single();
+  if (!t || t.opened_at) return;
+  const timeDue = !t.release_at || new Date(t.release_at).getTime() <= Date.now();
+  let due = false;
+  if (t.sales_status === 'open') due = timeDue;
+  if (t.sales_status === 'waiting') {
+    if (t.release_at && timeDue) due = true;
+    if (!due && t.opens_after_tier_id) {
+      const { data: a } = await svc.from('ticket_tiers')
+        .select('sold, quantity, sales_status').eq('id', t.opens_after_tier_id).maybeSingle();
+      due = !!a && soldOut(a);
+    }
+    if (!due && !t.opens_after_tier_id && !t.release_at) due = true;
+  }
+  if (due) await svc.rpc('open_ticket_tier', { p_tier: tierId });
+}
+
 Deno.serve(async (req) => {
   const pre = preflight(req);
   if (pre) return pre;
@@ -92,6 +166,13 @@ Deno.serve(async (req) => {
       if (description.error) return json({ error: description.error }, 400);
       const release = parseReleaseAt(body.release_at);
       if (release.error) return json({ error: release.error }, 400);
+      const salesEnd = parseSalesEndAt(body.sales_end_at);
+      if (salesEnd.error) return json({ error: salesEnd.error }, 400);
+      if (release.value && salesEnd.value && salesEnd.value <= release.value) {
+        return json({ error: 'The sales end time must be after the release time.' }, 400);
+      }
+      const rules = await checkRules(svc, eventId, null, body);
+      if (rules.error) return json({ error: rules.error }, 400);
       const { data: tier, error } = await svc.from('ticket_tiers').insert({
         event_id: eventId,
         name,
@@ -104,9 +185,18 @@ Deno.serve(async (req) => {
         door_only: !!body.door_only,
         // Scheduled release: visible to guests but not buyable until then.
         release_at: release.value ?? null,
+        // Release rules: waits for another tier to sell out, ends tiers when
+        // it opens, stops selling at a time, hidden until it opens.
+        opens_after_tier_id: rules.after ?? null,
+        sales_status: rules.after ? 'waiting' : 'open',
+        end_tier_ids: rules.ends ?? [],
+        sales_end_at: salesEnd.value ?? null,
+        hide_until_open: !!body.hide_until_open,
       }).select('*').single();
       if (error) return json({ error: error.message }, 400);
-      return json({ tier });
+      await openIfDue(svc, tier.id);
+      const { data: fresh } = await svc.from('ticket_tiers').select('*').eq('id', tier.id).single();
+      return json({ tier: fresh ?? tier });
     }
 
     if (action === 'update_tier') {
@@ -137,6 +227,40 @@ Deno.serve(async (req) => {
         const release = parseReleaseAt(body.release_at);
         if (release.error) return json({ error: release.error }, 400);
         patch.release_at = release.value;
+      }
+      if ('sales_end_at' in body) {
+        const salesEnd = parseSalesEndAt(body.sales_end_at);
+        if (salesEnd.error) return json({ error: salesEnd.error }, 400);
+        patch.sales_end_at = salesEnd.value;
+      }
+      if ('hide_until_open' in body) patch.hide_until_open = !!body.hide_until_open;
+      if ('opens_after_tier_id' in body || 'end_tier_ids' in body || body.open_now) {
+        const { data: cur } = await svc.from('ticket_tiers')
+          .select('sold, reserved, sales_status, opened_at, opens_after_tier_id').eq('id', body.id).eq('event_id', eventId).single();
+        if (!cur) return json({ error: 'Tier not found' }, 404);
+        const rules = await checkRules(svc, eventId, body.id, body);
+        if (rules.error) return json({ error: rules.error }, 400);
+        if ('ends' in rules) patch.end_tier_ids = rules.ends;
+        if ('after' in rules) {
+          if (rules.after && cur.opened_at && cur.opens_after_tier_id !== rules.after) {
+            // A tier already on sale can only be made to wait if nobody holds a ticket.
+            if (Number(cur.sold) + Number(cur.reserved) > 0) {
+              return json({ error: 'This tier has already sold tickets, so it can\'t wait for another tier.' }, 400);
+            }
+            patch.opened_at = null;
+          }
+          patch.opens_after_tier_id = rules.after;
+          if (rules.after && ['open', 'waiting'].includes(cur.sales_status) && (!cur.opened_at || 'opened_at' in patch)) {
+            patch.sales_status = 'waiting';
+          }
+          if (!rules.after && cur.sales_status === 'waiting') patch.sales_status = 'open';
+        }
+        if (body.open_now) {
+          // "Put on sale now": drop the wait and the schedule.
+          patch.opens_after_tier_id = null;
+          patch.release_at = null;
+          if (['waiting', 'open'].includes(cur.sales_status)) patch.sales_status = 'open';
+        }
       }
       if ('sales_status' in body) {
         if (!['open', 'closed', 'sold_out'].includes(body.sales_status)) {
@@ -182,15 +306,32 @@ Deno.serve(async (req) => {
         }
       }
       if (Object.keys(patch).length === 0) return json({ error: 'Nothing to update' }, 400);
+      if ('release_at' in patch || 'sales_end_at' in patch) {
+        const { data: times } = await svc.from('ticket_tiers')
+          .select('release_at, sales_end_at').eq('id', body.id).eq('event_id', eventId).single();
+        const rel = 'release_at' in patch ? patch.release_at : times?.release_at;
+        const end = 'sales_end_at' in patch ? patch.sales_end_at : times?.sales_end_at;
+        if (rel && end && new Date(String(end)).getTime() <= new Date(String(rel)).getTime()) {
+          return json({ error: 'The sales end time must be after the release time.' }, 400);
+        }
+      }
       const { data: tier, error } = await svc.from('ticket_tiers')
         .update(patch)
         .eq('id', body.id).eq('event_id', eventId)
         .select('*').single();
       if (error) return json({ error: error.message }, 400);
-      return json({ tier });
+      await openIfDue(svc, tier.id);
+      const { data: fresh } = await svc.from('ticket_tiers').select('*').eq('id', tier.id).single();
+      return json({ tier: fresh ?? tier });
     }
 
     if (action === 'delete_tier') {
+      // A tier others are waiting for can't go: they would never open.
+      const { data: waiting } = await svc.from('ticket_tiers')
+        .select('name').eq('event_id', eventId).eq('opens_after_tier_id', body.id).eq('sales_status', 'waiting');
+      if ((waiting ?? []).length) {
+        return json({ error: `${waiting[0].name} opens when this tier sells out. Change that tier first.` }, 400);
+      }
       const { error } = await svc.from('ticket_tiers').delete().eq('id', body.id).eq('event_id', eventId);
       if (error) {
         // A tier with orders can't be deleted — the FK (on delete restrict)

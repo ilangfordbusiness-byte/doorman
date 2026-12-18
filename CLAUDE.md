@@ -304,6 +304,25 @@ name. Body: `New tickets on sale: <tier> · £25`, or `New tickets on sale from
 `loadEventFee`). The tap opens `/event/<id>`. End-to-end check against a local
 stack: `node scripts/check-new-tier-push.mjs`.
 
+Tier release rules (migration `20261222120000`): a host decides when each
+tier goes on sale and what happens then, in the tier sheet of the edit page.
+`ticket_tiers.opens_after_tier_id`: the tier waits (`sales_status = 'waiting'`,
+never buyable) until that tier of the same event sells out; `release_at` with
+it is the "or at a set time" fallback, alone it is the scheduled release.
+`end_tier_ids`: tiers that become `closed` when this one opens. `sales_end_at`:
+stops selling at that time (`reserve_tier_seats`, `tier_is_on_sale` and
+checkout refuse it). `hide_until_open`: guests and anon cannot read the tier
+(RLS) while it is waiting or scheduled; otherwise it shows as "Up next" with its
+price. `open_ticket_tier` (service-role only) opens a tier exactly once
+(`opened_at`) and runs its rules, and closes the sold-out tier it waited for so
+adding tickets to it does not
+reopen it. Three callers: the `ticket_tiers_open_next` trigger
+(the sale that sells a tier out opens the next one in the same transaction),
+the pg_cron job `open-due-ticket-tiers` each minute (`open_due_ticket_tiers`:
+fallback and release times, end times), and `manageTicketCatalog` when a tier
+should be on sale as soon as it is saved. The new-tier push follows on its own,
+because it looks only at `sales_status = 'open'`.
+
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills
 the footer slot with a per-recipient unsubscribe link and, for `bulk` sends
 (event updates, reminders, chat, digests), skips addresses in

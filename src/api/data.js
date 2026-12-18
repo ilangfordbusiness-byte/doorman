@@ -613,6 +613,13 @@ const ENTITIES = {
       hide_remaining: r.hide_remaining,
       door_only: r.door_only, // hidden from the public picker; sold only via the scanner
       release_at: r.release_at, // null = on sale now; ISO timestamp = scheduled
+      // Release rules (20261222120000): opens when another tier sells out,
+      // ends tiers when it opens, stops selling at a time, hidden until open.
+      opens_after_tier_id: r.opens_after_tier_id ?? null,
+      end_tier_ids: r.end_tier_ids ?? [],
+      sales_end_at: r.sales_end_at ?? null,
+      hide_until_open: !!r.hide_until_open,
+      opened_at: r.opened_at ?? null,
     }),
     // Writes must go through the manageTicketCatalog edge function (RLS blocks
     // direct client writes to tiers).
