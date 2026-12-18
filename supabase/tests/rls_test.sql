@@ -1598,16 +1598,16 @@ begin
     v_fixed int;
     r record;
   begin
-    -- The seeded default is the fee the code used to hard-code.
+    -- The default is 4% + 45/45/45/200 (20261223120000).
     select * into r from public.app_config;
-    if r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
+    if r.fee_percent <> 4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
        or r.fee_fixed_usd_minor <> 45 or r.fee_fixed_aed_minor <> 200 then
-      raise exception 'FAIL: seeded default fee is not 2.4%% + 45/45/45/200: %', row_to_json(r);
+      raise exception 'FAIL: default fee is not 4%% + 45/45/45/200: %', row_to_json(r);
     end if;
-    if r.fee_updated_by is not null or r.fee_updated_at is not null then
-      raise exception 'FAIL: seeded default fee claims an editor';
+    if r.fee_updated_by is not null then
+      raise exception 'FAIL: default fee claims an editor';
     end if;
-    perform pg_temp.ok('seeded default fee equals the old constants (2.4% + 45/45/45/200)');
+    perform pg_temp.ok('default fee is 4% + 45/45/45/200');
 
     insert into public.events (host_id, title, date, start_time, status, is_paid, currency)
       values (alice, 'Fee test GBP', '2099-02-01', '20:00', 'published', true, 'gbp') returning id into v_fee_ev;
@@ -1633,7 +1633,7 @@ begin
     select count(*) into v_count from public.events
       where id = v_fee_ev and fee_percent is null and fee_fixed_minor is null;
     if v_count <> 1 then raise exception 'FAIL: anon cannot read an event''s fee columns'; end if;
-    select count(*) into v_count from public.app_config where fee_percent = 2.4 and fee_fixed_aed_minor = 200;
+    select count(*) into v_count from public.app_config where fee_percent = 4 and fee_fixed_aed_minor = 200;
     if v_count <> 1 then raise exception 'FAIL: anon cannot read the default fee'; end if;
     perform pg_temp.impersonate(dave, 'dave@test.dev');
     select count(*) into v_count from public.events where id = v_fee_ev and fee_percent is null;

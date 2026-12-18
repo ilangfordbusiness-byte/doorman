@@ -19,11 +19,12 @@
 const code = (currency) => String(currency || "gbp").toLowerCase();
 const isSet = (v) => v !== null && v !== undefined && v !== "";
 
-// What the default was seeded with. Used only until the real default has
-// loaded, or when the database does not have the fee columns yet.
+// The standard default (4% + 45 / 45 / 45 / 200 since migration
+// 20261223120000). Used only until the real default has loaded, or when the
+// database does not have the fee columns yet.
 /** @type {{ percent: number, fixedMinor: Record<string, number> }} */
 export const FALLBACK_FEE_DEFAULTS = Object.freeze({
-  percent: 2.4,
+  percent: 4,
   fixedMinor: Object.freeze({ gbp: 45, eur: 45, usd: 45, aed: 200 }),
 });
 

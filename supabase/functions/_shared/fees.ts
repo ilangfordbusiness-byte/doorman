@@ -25,7 +25,7 @@ export type Fee = { percent: number; fixedMinor: number };
 // exist yet (functions deployed before the migration), never as a silent
 // fallback for a failed read.
 export const SEEDED_FEE_DEFAULTS: FeeDefaults = {
-  percent: 2.4,
+  percent: 4,
   fixedMinor: { gbp: 45, eur: 45, usd: 45, aed: 200 },
 };
 const FIXED_FALLBACK_MINOR = 45; // a currency outside the four: events only offer those
