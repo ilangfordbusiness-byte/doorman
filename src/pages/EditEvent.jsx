@@ -42,9 +42,10 @@ export default function EditEvent() {
   const [slug, setSlug] = useState("");
   const [slugError, setSlugError] = useState("");
   // Which sections are open, and what was loaded (to tell when something
-  // changed, for the save bar). A #short-link link opens the Share section.
+  // changed, for the save bar). Details and Tickets start open, being the
+  // ones hosts edit most; a #short-link link also opens the Share section.
   const [open, setOpen] = useState(() => ({
-    guests: false, door: false, share: wantsEventSlugField(location.hash), details: false, tickets: false,
+    guests: false, door: false, share: wantsEventSlugField(location.hash), details: true, tickets: true,
   }));
   const [baseline, setBaseline] = useState(null);
   // Payout-readiness for the ticketing panel: business events route through the
