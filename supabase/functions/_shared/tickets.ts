@@ -36,7 +36,7 @@ export function toMajor(minor: number): number {
 // with this fee: the charge must meet Stripe's minimum and the platform fee
 // must stay below the charge, or Stripe rejects the application fee. 'absorb'
 // charges the price itself; 'pass_on' adds the fee on top, so its charge is
-// price + fee. With the default fee (2.4% + 45p / 45c / 45¢ / 2.00 AED):
+// price + fee. With a fee of 2.4% + 45p / 45c / 45¢ / 2.00 AED:
 // absorb 47 GBP, 50 USD/EUR, 206 AED; pass_on 1 GBP, 5 USD/EUR, 1 AED. With a
 // zero fee the only limit left is Stripe's minimum. Any other fee_mode is
 // treated as absorb, the same way createTicketCheckout reads it.

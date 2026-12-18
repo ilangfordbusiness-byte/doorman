@@ -31,8 +31,9 @@ units (pence). Events are priced in GBP, EUR, USD or AED.
 The platform fee is a percent of the ticket price plus a fixed part per paid
 ticket. It is not a constant in the code:
 
-- The default is in `public.app_config` (seeded with 2.4% + 45p / 45c / 45¢ /
-  2.00 AED). An admin edits it on the Admin page (Events > Platform fee).
+- The default is in `public.app_config`: 4% + 45p / 45c / 45¢ / 2.00 AED
+  (migration `20261223120000`; it was 2.4% before, and every event that existed
+  and was not over then was pinned to 2.4% as its own fee). An admin edits it on the Admin page (Events > Platform fee).
 - An event can have its own fee in `events.fee_percent` and
   `events.fee_fixed_minor` (null = use the default; the two are independent).
   Only an admin can set it, through the `adminEvents` edge function. Hosts can

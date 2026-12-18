@@ -14,12 +14,13 @@ import {
 } from "../../supabase/functions/_shared/fees.ts";
 
 const CURRENCIES = ["gbp", "eur", "usd", "aed"];
-const DEFAULTS = FALLBACK_FEE_DEFAULTS;
+// The maths tests use a fixed 2.4% fixture, so they do not move with the default.
+const DEFAULTS = { percent: 2.4, fixedMinor: { gbp: 45, eur: 45, usd: 45, aed: 200 } };
 
-test("the fallback default is today's fee: 2.4% + 45 / 45 / 45 / 200", () => {
-  assert.equal(DEFAULTS.percent, 2.4);
-  assert.deepEqual({ ...DEFAULTS.fixedMinor }, { gbp: 45, eur: 45, usd: 45, aed: 200 });
-  assert.deepEqual(SEEDED_FEE_DEFAULTS, { percent: 2.4, fixedMinor: { gbp: 45, eur: 45, usd: 45, aed: 200 } });
+test("the fallback default is today's fee: 4% + 45 / 45 / 45 / 200", () => {
+  assert.equal(FALLBACK_FEE_DEFAULTS.percent, 4);
+  assert.deepEqual({ ...FALLBACK_FEE_DEFAULTS.fixedMinor }, { gbp: 45, eur: 45, usd: 45, aed: 200 });
+  assert.deepEqual(SEEDED_FEE_DEFAULTS, { percent: 4, fixedMinor: { gbp: 45, eur: 45, usd: 45, aed: 200 } });
 });
 
 test("effectiveFee: no override gives the default, per currency", () => {
@@ -30,8 +31,8 @@ test("effectiveFee: no override gives the default, per currency", () => {
   assert.deepEqual(effectiveFee({ currency: "AED", fee_percent: null, fee_fixed_minor: null }, DEFAULTS),
     { percent: 2.4, fixedMinor: 200, custom: false });
   // No currency reads as GBP; no defaults argument uses the fallback.
-  assert.deepEqual(effectiveFee({}), { percent: 2.4, fixedMinor: 45, custom: false });
-  assert.deepEqual(effectiveFee(null, null), { percent: 2.4, fixedMinor: 45, custom: false });
+  assert.deepEqual(effectiveFee({}), { percent: 4, fixedMinor: 45, custom: false });
+  assert.deepEqual(effectiveFee(null, null), { percent: 4, fixedMinor: 45, custom: false });
 });
 
 test("effectiveFee: the two overrides are independent", () => {
@@ -126,7 +127,7 @@ test("server resolveFee matches the app's effectiveFee", () => {
   for (const cur of CURRENCIES) {
     for (const e of events) {
       const event = { currency: cur, ...e };
-      const app = effectiveFee(event, DEFAULTS);
+      const app = effectiveFee(event, FALLBACK_FEE_DEFAULTS);
       assert.deepEqual(resolveFee(event, SEEDED_FEE_DEFAULTS), { percent: app.percent, fixedMinor: app.fixedMinor }, JSON.stringify(event));
     }
   }
@@ -177,7 +178,7 @@ test("server loadEventFee: uses the row's override columns, fetches them when th
   // Functions deployed before the migration: both reads say "no such column".
   const missing = { data: null, error: { code: "42703", message: "column does not exist" } };
   db = fakeDb({ app_config: missing, events: missing });
-  assert.deepEqual(await loadEventFee(db, { id: "e", currency: "aed" }), { percent: 2.4, fixedMinor: 200 });
+  assert.deepEqual(await loadEventFee(db, { id: "e", currency: "aed" }), { percent: 4, fixedMinor: 200 });
   // A failed read of the override stops the checkout.
   db = fakeDb({ app_config: config, events: { data: null, error: { code: "57014", message: "timeout" } } });
   await assert.rejects(loadEventFee(db, { id: "e", currency: "gbp" }));
