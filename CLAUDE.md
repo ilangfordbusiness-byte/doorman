@@ -416,6 +416,10 @@ in Mailpit at http://127.0.0.1:54324.
   by phone is still linked to the account that sets that number
   (`link_rows_by_phone`), and the guest hub lists invites by phone. The
   proper fix is verified phone numbers, which is deferred.
+- **The host decides who is on the guestlist.** A guest can change their own
+  entry's status only from `invited` to `approved`, or join a free public event
+  (`guard_guestlist_checkin`, `join_public_event`). Any new way in for guests
+  creates a `requested` entry or goes through checkout.
 - **Event and promoter links come from `src/lib/shortLinks.js`.** A promoter
   link is `/event/<id>?ref=<tracking_code>` (always valid) or, when the host set
   `events.slug` and `promoters.link_name`, `/e/<slug>/<link_name>`. The short

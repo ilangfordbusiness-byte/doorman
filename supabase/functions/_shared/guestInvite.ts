@@ -26,7 +26,7 @@ export function inviteBlocked(
 // Subject and text. Plain text: the caller escapes what goes into HTML.
 export function inviteCopy(opts: {
   eventTitle: string; hostName?: string | null; guestName?: string | null;
-  guestEmail: string; isPaid: boolean; hasAccount: boolean;
+  isPaid: boolean; hasAccount: boolean;
 }) {
   const host = opts.hostName?.trim();
   const name = opts.guestName?.trim();
@@ -36,8 +36,10 @@ export function inviteCopy(opts: {
     body: opts.isPaid
       ? "Your entry is covered, so you don't need to buy a ticket. Show your QR pass at the door."
       : 'Show your QR pass at the door.',
-    access: opts.hasAccount
-      ? `Sign in to DoorMan with ${opts.guestEmail} to open your pass.`
-      : `New to DoorMan? Sign up with ${opts.guestEmail} and your pass will be there.`,
+    // The email address itself is shown large between these two lines.
+    accessLabel: opts.hasAccount ? 'Sign in with this email' : 'Sign up with this email',
+    accessNote: opts.hasAccount
+      ? 'Your pass is in this account.'
+      : 'Your pass is linked to this address, so use exactly this one. It takes a minute.',
   };
 }

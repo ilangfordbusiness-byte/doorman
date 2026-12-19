@@ -3804,5 +3804,59 @@ begin
     delete from public.events where id = v_ev;
   end;
 
+  -- Guest status rules (20261224130000): the host decides who is on the list.
+  execute 'reset role';
+  declare
+    v_paid uuid;
+    v_free uuid;
+    v_req uuid;
+    v_from text;
+  begin
+    insert into public.events (host_id, title, date, status, is_public, is_paid)
+      values (alice, 'Paid night', current_date + 30, 'published', true, true) returning id into v_paid;
+    insert into public.events (host_id, title, date, status, is_public, is_paid)
+      values (alice, 'Free night', current_date + 30, 'published', true, false) returning id into v_free;
+
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    begin
+      perform public.join_public_event(v_paid);
+      raise exception 'FAIL: a guest joined a paid event without a ticket' using errcode = 'assert_failure';
+    exception when raise_exception then null;
+    end;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source)
+      values (v_paid, dave, 'dave@test.dev', 'requested', 'request') returning id into v_req;
+    foreach v_from in array array['requested', 'waitlist', 'denied', 'revoked'] loop
+      execute 'reset role';
+      update public.guestlist_entries set status = v_from where id = v_req;
+      perform pg_temp.impersonate(dave, 'dave@test.dev');
+      begin
+        update public.guestlist_entries set status = 'approved' where id = v_req;
+        raise exception 'FAIL: a guest approved their own % entry', v_from using errcode = 'assert_failure';
+      exception when check_violation or insufficient_privilege then null;
+      end;
+    end loop;
+    execute 'reset role';
+    if (select status from public.guestlist_entries where id = v_req) <> 'revoked' then
+      raise exception 'FAIL: a guest changed the status of their entry';
+    end if;
+    perform pg_temp.ok('a guest cannot approve themselves or join a paid event without a ticket');
+
+    -- The host can, and a free public event stays open to join and rejoin.
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.guestlist_entries set status = 'approved' where id = v_req;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    v_req := public.join_public_event(v_free);
+    execute 'reset role';
+    update public.guestlist_entries set status = 'denied' where id = v_req;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    update public.guestlist_entries set status = 'approved' where id = v_req;
+    execute 'reset role';
+    if (select count(*) from public.guestlist_entries where guest_user_id = dave and event_id in (v_paid, v_free) and status = 'approved') <> 2 then
+      raise exception 'FAIL: the host could not approve, or a free event could not be joined';
+    end if;
+    delete from public.events where id in (v_paid, v_free);
+    perform pg_temp.ok('the host approves requests; a free public event can be joined');
+  end;
+
   execute 'reset role';
 end $test$;

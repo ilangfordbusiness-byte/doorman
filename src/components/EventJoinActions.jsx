@@ -57,20 +57,13 @@ export default function EventJoinActions({ event, me, myEntry, soldOut = false, 
   async function joinPublic() {
     setBusy(true);
     try {
-      const qr_secret = crypto.randomUUID();
-      if (myEntry && myEntry.status === "denied") {
-        await api.entities.GuestlistEntry.update(myEntry.id, { status: "approved", source: "invite_link", qr_secret });
-      } else {
-        await api.entities.GuestlistEntry.create({
-          event_id: event.id,
-          guest_email: me.email,
-          guest_name: me.full_name,
-          guest_phone: me.phone || "",
-          status: "approved",
-          source: "invite_link",
-          qr_secret,
-        });
-      }
+      // Goes through join_public_event, which also takes back a removed guest.
+      await api.entities.GuestlistEntry.create({
+        event_id: event.id,
+        guest_email: me.email,
+        status: "approved",
+        source: "invite_link",
+      });
       toast({ title: "You're on the list!" });
       onChanged?.();
     } catch (e) {

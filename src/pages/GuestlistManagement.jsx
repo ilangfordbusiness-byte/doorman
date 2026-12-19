@@ -119,8 +119,11 @@ export default function GuestlistManagement() {
       const statusLabel = { waitlist: "moved to waitlist", approved: "approved", denied: "removed", revoked: "revoked" }[status] || status;
       toast({ title: `Guest ${statusLabel}` });
       // Email the guest their free ticket (QR + pass link) once approved.
-      if (status === "approved" && guest.guest_email && !event?.is_paid) {
-        api.functions.invoke("sendTicketEmail", { entry_id: guest.id }).catch(() => {});
+      // On a paid event the ticket email is for buyers: an accepted request gets
+      // the guestlist invite instead.
+      if (status === "approved" && guest.guest_email) {
+        if (!event?.is_paid) api.functions.invoke("sendTicketEmail", { entry_id: guest.id }).catch(() => {});
+        else if (!guest.order_id) emailInvites([guest]).then((text) => text && toast({ title: `Guest ${statusLabel}`, description: text }));
       }
       await loadData();
     } finally {
@@ -412,8 +415,9 @@ export default function GuestlistManagement() {
           api.functions.invoke("sendTicketEmail", { entry_id: g.id }).catch(() => {});
         }
       }
+      const emailed = status === "approved" && event?.is_paid ? await emailInvites(targets.filter((g) => !g.order_id)) : "";
       const label = { approved: "approved", waitlist: "moved to waitlist", denied: "removed" }[status] || status;
-      toast({ title: `${targets.length} guest${targets.length === 1 ? "" : "s"} ${label}` });
+      toast({ title: `${targets.length} guest${targets.length === 1 ? "" : "s"} ${label}`, description: emailed || undefined });
       exitSelect();
       await loadData();
     } catch (e) {
@@ -448,7 +452,7 @@ export default function GuestlistManagement() {
     if (event?.plus_one_allowed && g.status !== "checked_in") {
       a.push({ key: "plus", label: g.plus_one ? "Edit plus-one" : "Add a plus-one", tone: "muted", Icon: UserPlus, run: () => openPlusOne(g) });
     }
-    if (g.status === "invited" && !g.order_id && g.guest_email) {
+    if ((g.status === "invited" || (g.status === "approved" && event?.is_paid)) && !g.order_id && g.guest_email) {
       a.push({ key: "email", label: g.invite_emailed_at ? "Email the invite again" : "Email the invite", tone: "muted", Icon: Mail, run: () => resendInvite(g) });
     }
     a.push({ key: "profile", label: "View profile", tone: "muted", Icon: User, run: () => setViewProfile(g) });

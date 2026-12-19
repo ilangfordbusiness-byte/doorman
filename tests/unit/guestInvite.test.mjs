@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { inviteBlocked, inviteCopy, isEmail } from "../../supabase/functions/_shared/guestInvite.ts";
 
-const base = { eventTitle: "Warehouse", guestEmail: "maya@example.com", isPaid: true, hasAccount: false };
+const base = { eventTitle: "Warehouse", isPaid: true, hasAccount: false };
 
 test("invites go out only for a published event that is not over", () => {
   const on = (status, date) => inviteBlocked({ status, date }, "2026-12-21");
@@ -27,8 +27,8 @@ test("the opening line works with and without names", () => {
 test("says no ticket is needed only for a paid event, and how to reach the pass", () => {
   assert.match(inviteCopy(base).body, /don't need to buy a ticket/);
   assert.doesNotMatch(inviteCopy({ ...base, isPaid: false }).body, /ticket/);
-  assert.match(inviteCopy(base).access, /Sign up with maya@example\.com/);
-  assert.match(inviteCopy({ ...base, hasAccount: true }).access, /Sign in to DoorMan with maya@example\.com/);
+  assert.equal(inviteCopy(base).accessLabel, "Sign up with this email");
+  assert.equal(inviteCopy({ ...base, hasAccount: true }).accessLabel, "Sign in with this email");
 });
 
 test("isEmail", () => {

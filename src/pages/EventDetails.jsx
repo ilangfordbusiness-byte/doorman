@@ -603,7 +603,7 @@ export default function EventDetails() {
                 <div className="w-16 h-16 rounded-xl bg-white grid place-items-center flex-shrink-0"><QrCode className="w-10 h-10 text-black" /></div>
                 <div className="flex-1 min-w-0">
                   <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                    {myEntry.status === "checked_in" ? "You're checked in" : myEntry.status === "invited" ? "You're invited" : "You're going"}
+                    {myEntry.status === "checked_in" ? "You're checked in" : myEntry.status === "invited" ? "You're on the list" : "You're going"}
                   </p>
                   <p className="font-heading font-semibold text-[17px] truncate">Your pass</p>
                   <p className="text-xs text-muted-foreground">Show this at the door</p>

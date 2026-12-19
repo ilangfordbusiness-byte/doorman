@@ -5,8 +5,9 @@
 //   { event_id, entry_ids, resend? } -> { sent, skipped, failed, reason? }
 //
 // - Only a manager of the event (SQL is_event_manager, asked as the caller).
-// - Only entries of that event that are `invited`, have an email and did not
-//   come from an order (a bought ticket has its own email).
+// - Only entries of that event that are `invited` or `approved` (a request the
+//   host accepted), have an email and did not come from an order (a bought
+//   ticket has its own email).
 // - Claimed before the send (guestlist_entries.invite_emailed_at): an entry is
 //   emailed once, and again only with `resend` after RESEND_AFTER_MS.
 // - Sent as bulk mail, so an address that opted out is skipped.
@@ -36,6 +37,17 @@ async function isEventManager(req: Request, eventId: string): Promise<boolean> {
   const { data, error } = await asCaller.rpc('is_event_manager', { eid: eventId });
   if (error) console.log('is_event_manager failed:', error.message);
   return !error && data === true;
+}
+
+// The address the pass belongs to, as the largest text after the title: signing
+// up with another one is the easy mistake. It is a link to the pass, so mail
+// apps do not turn it into a blue "write an email" link.
+function accessCard(email: string, copy: { accessLabel: string; accessNote: string }, passUrl: string): string {
+  return `<div style="background:#1c1430;border:2px solid #7c3aed;border-radius:16px;padding:22px 16px;margin-top:16px;text-align:center;">
+      <p style="margin:0;font-size:15px;font-weight:700;color:#ffffff;">${escapeHtml(copy.accessLabel)}</p>
+      <p style="margin:10px 0;font-size:${email.length > 26 ? 19 : 23}px;line-height:1.3;font-weight:800;word-break:break-all;"><a href="${passUrl}" style="color:#ffffff;text-decoration:none;">${escapeHtml(email)}</a></p>
+      <p style="margin:0;font-size:13px;color:#b0b0c8;line-height:1.5;">${escapeHtml(copy.accessNote)}</p>
+    </div>`;
 }
 
 Deno.serve(async (req) => {
@@ -103,7 +115,7 @@ Deno.serve(async (req) => {
     for (const part of chunk(ids, 100)) {
       const { data: rows, error } = await svc.from('guestlist_entries')
         .select('id, guest_email, guest_name, invite_emailed_at')
-        .in('id', part).eq('event_id', eventId).eq('status', 'invited').is('order_id', null);
+        .in('id', part).eq('event_id', eventId).in('status', ['invited', 'approved']).is('order_id', null);
       if (error) throw new Error(error.message);
       const cutoff = new Date(Date.now() - RESEND_AFTER_MS).toISOString();
       const due = ((rows ?? []) as Entry[]).filter((e) => isEmail(e.guest_email)
@@ -135,7 +147,7 @@ Deno.serve(async (req) => {
       const result = await sendBulkEmails(batch.map((e) => {
         const to = normalizeEmail(e.guest_email);
         const copy = inviteCopy({
-          eventTitle: event.title, hostName, guestName: e.guest_name, guestEmail: to,
+          eventTitle: event.title, hostName, guestName: e.guest_name,
           isPaid: !!event.is_paid, hasAccount: known.has(to),
         });
         return {
@@ -145,8 +157,7 @@ Deno.serve(async (req) => {
             kicker: 'Guestlist',
             title: event.title,
             subtitle: copy.subtitle,
-            bodyHtml: `${details}${emailCard(null, [copy.body, copy.access].map((t, i) =>
-              `<p style="margin:${i ? '10px' : '0'} 0 0;font-size:14px;color:#e8e8f0;line-height:1.7;">${escapeHtml(t)}</p>`).join(''))}`,
+            bodyHtml: `${details}${emailCard(null, `<p style="margin:0;font-size:14px;color:#e8e8f0;line-height:1.7;">${escapeHtml(copy.body)}</p>`)}${accessCard(to, copy, passUrl)}`,
             buttons: [
               { label: 'Open my pass', href: passUrl },
               { label: 'Event details', href: eventUrl, secondary: true },
