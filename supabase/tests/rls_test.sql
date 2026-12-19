@@ -1715,7 +1715,7 @@ begin
     execute 'reset role';
     update public.profiles set role = 'user' where id = dave;
     if (select fee_percent from public.events where id = v_fee_ev) is not null
-       or (select fee_percent from public.app_config) <> 2.4 then
+       or (select fee_percent from public.app_config) <> 4 then
       raise exception 'FAIL: an admin wrote a fee through the client API';
     end if;
     perform pg_temp.ok('an admin has no direct client write on fees (edge function only)');
@@ -1821,7 +1821,7 @@ begin
     begin delete from public.app_config; exception when others then null; end;
     execute 'reset role';
     select * into r from public.app_config;
-    if (select count(*) from public.app_config) <> 1 or r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45
+    if (select count(*) from public.app_config) <> 1 or r.fee_percent <> 4 or r.fee_fixed_gbp_minor <> 45
        or r.fee_fixed_aed_minor <> 200 then
       raise exception 'FAIL: a client changed the default fee: %', row_to_json(r);
     end if;
@@ -1836,7 +1836,7 @@ begin
     begin update public.app_config set fee_fixed_aed_minor = 2001; exception when check_violation then null; end;
     execute 'reset role';
     select * into r from public.app_config;
-    if r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
+    if r.fee_percent <> 4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
        or r.fee_fixed_usd_minor <> 45 or r.fee_fixed_aed_minor <> 200 then
       raise exception 'FAIL: an out-of-range default fee was stored: %', row_to_json(r);
     end if;
@@ -1850,7 +1850,7 @@ begin
       raise exception 'FAIL: service role could not change the default fee: %', row_to_json(r);
     end if;
     -- Back to the seeded default for everything that runs after this.
-    update public.app_config set fee_percent = 2.4, fee_fixed_gbp_minor = 45, fee_fixed_eur_minor = 45,
+    update public.app_config set fee_percent = 4, fee_fixed_gbp_minor = 45, fee_fixed_eur_minor = 45,
       fee_fixed_usd_minor = 45, fee_fixed_aed_minor = 200, fee_updated_by = null, fee_updated_at = null;
     perform pg_temp.ok('service role changes the default fee inside its limits (0-20%, 0-500, AED 0-2000)');
 
