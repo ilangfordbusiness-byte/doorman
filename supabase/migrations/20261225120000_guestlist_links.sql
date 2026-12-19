@@ -5,9 +5,9 @@
 --
 --   /g/<token>   the page (src/pages/GuestlistRequest.jsx)
 --
--- The guest needs no account: they give a name and an email address (and an
--- Instagram, so the host knows who is asking), and the pass waits for whoever
--- proves that address. Someone signed in asks with their own account.
+-- The guest asks with a DoorMan account. Someone with none makes one on the
+-- link's own page; someone with one signs in there. So the host sees who is
+-- asking, and the pass is in the guest's account as soon as the host says yes.
 --
 -- A host can make several links, each with a name ("Sam's list"). A link can
 -- have a password, stop after a number of people, close at a time, and be
@@ -22,7 +22,8 @@
 --    SQL and not an edge function because the password check, the limit and the
 --    insert must be one step: the link row is locked, so two requests cannot
 --    both take the last place and passwords cannot be tried in parallel.
--- All three work signed out, so wrong passwords and requests are limited here.
+-- The first two work signed out, so wrong passwords are limited here. Asking
+-- needs an account.
 -- ===========================================================================
 set lock_timeout = '5s';
 
@@ -61,20 +62,20 @@ create policy guestlist_links_update on public.event_guestlist_links
   for update to authenticated
   using (public.is_event_manager(event_id)) with check (public.is_event_manager(event_id));
 
--- Wrong passwords ('wrong') and signed-out requests ('sent'), for the limits
--- below. `who` is the account, or a hash of the address. No client access.
+-- Wrong passwords, for the limits below. `who` is the account, or a hash of the
+-- address. No client access.
 create table if not exists public.guestlist_link_tries (
   link_id uuid not null references public.event_guestlist_links(id) on delete cascade,
   who text not null,
-  kind text not null check (kind in ('wrong', 'sent')),
   tried_at timestamptz not null default now()
 );
-create index if not exists guestlist_link_tries_idx on public.guestlist_link_tries (link_id, kind, tried_at);
+create index if not exists guestlist_link_tries_idx on public.guestlist_link_tries (link_id, tried_at);
 alter table public.guestlist_link_tries enable row level security;
 revoke all on public.guestlist_link_tries from public, anon, authenticated;
 grant all on public.guestlist_link_tries to service_role;
 
--- Which link a request came through, and the Instagram a guest gave with it.
+-- Which link a request came through, and the guest's Instagram when they
+-- asked, so the host knows who it is.
 -- Not in any client column grant.
 alter table public.guestlist_entries
   add column if not exists guest_link_id uuid references public.event_guestlist_links(id) on delete set null,
@@ -197,14 +198,14 @@ declare
   v_who text := public.guestlist_link_caller();
 begin
   if l.password is null then return 'ok'; end if;
-  if (select count(*) from guestlist_link_tries where link_id = l.id and kind = 'wrong'
+  if (select count(*) from guestlist_link_tries where link_id = l.id
         and who = v_who and tried_at > now() - interval '15 minutes') >= 10
-     or (select count(*) from guestlist_link_tries where link_id = l.id and kind = 'wrong'
+     or (select count(*) from guestlist_link_tries where link_id = l.id
         and tried_at > now() - interval '1 hour') >= 200 then
     return 'locked';
   end if;
   if lower(btrim(coalesce(p_password, ''))) = lower(l.password) then return 'ok'; end if;
-  insert into guestlist_link_tries (link_id, who, kind) values (l.id, v_who, 'wrong');
+  insert into guestlist_link_tries (link_id, who) values (l.id, v_who);
   delete from guestlist_link_tries where link_id = l.id and tried_at < now() - interval '1 day';
   return 'wrong_password';
 end $$;
@@ -224,91 +225,60 @@ revoke execute on function public.check_guestlist_password(text, text) from publ
 grant execute on function public.check_guestlist_password(text, text) to anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
--- Ask for a place. Answers { state }:
---   sent          the host has the request. Signed out this is also the answer
---                 when that address is already on the list or was removed: the
---                 page must not tell strangers who is on a guestlist.
---   already       signed in: they have a place or a request (my_status)
---   declined      signed in: the host removed them before
---   details       a name or a valid email address is missing
+-- Ask for a place, with the account's own name and address. Answers { state }:
+--   sent          the host has the request
+--   already       they have a place or a request (my_status)
+--   declined      the host removed them before
+--   details       the account has no name yet
 --   wrong_password | locked | off | closed | full | over | not_found
---   busy          30 signed-out requests from one address in an hour
--- It never raises for these: an exception would undo the count.
+-- It never raises for these: an exception would undo the count of wrong tries.
 -- ---------------------------------------------------------------------------
 create or replace function public.request_guestlist_spot(
-  p_token text, p_password text default null, p_name text default null, p_email text default null,
-  p_instagram text default null, p_plus_one boolean default false, p_plus_one_name text default null)
+  p_token text, p_password text default null,
+  p_plus_one boolean default false, p_plus_one_name text default null)
 returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   l event_guestlist_links%rowtype;
   e events%rowtype;
   p profiles%rowtype;
-  v_uid uuid := auth.uid();
-  v_name text := nullif(left(regexp_replace(btrim(coalesce(p_name, '')), '\s+', ' ', 'g'), 80), '');
-  v_email citext := lower(btrim(coalesce(p_email, '')));
-  v_insta text := ltrim(btrim(coalesce(p_instagram, '')), '@');
   v_status text;
   v_state text;
   v_plus boolean;
 begin
+  select * into p from profiles where id = auth.uid();
+  if p.id is null or p.banned_at is not null then return jsonb_build_object('state', 'not_found'); end if;
   select * into l from event_guestlist_links where token = p_token for update;
   if not found then return jsonb_build_object('state', 'not_found'); end if;
   select * into e from events where id = l.event_id;
-  if e.status = 'draft' then return jsonb_build_object('state', 'not_found'); end if;
+  if e.status = 'draft' or public.is_blocked_pair(p.id, e.host_id) then
+    return jsonb_build_object('state', 'not_found');
+  end if;
 
-  if v_uid is not null then
-    select * into p from profiles where id = v_uid;
-    if p.id is null or p.banned_at is not null or public.is_blocked_pair(v_uid, e.host_id) then
-      return jsonb_build_object('state', 'not_found');
-    end if;
-    v_name := coalesce(nullif(btrim(p.full_name), ''), v_name);
-    v_email := p.email;
-    v_insta := coalesce(p.instagram, '');
-    v_status := public.my_guestlist_status(e.id);
-    if v_status in ('denied', 'revoked') then
-      return jsonb_build_object('state', 'declined');
-    elsif v_status is not null then
-      return jsonb_build_object('state', 'already', 'my_status', v_status);
-    end if;
+  v_status := public.my_guestlist_status(e.id);
+  if v_status in ('denied', 'revoked') then
+    return jsonb_build_object('state', 'declined');
+  elsif v_status is not null then
+    return jsonb_build_object('state', 'already', 'my_status', v_status);
   end if;
 
   v_state := public.guestlist_link_state(l, e);
   if v_state <> 'open' then return jsonb_build_object('state', v_state); end if;
   v_state := public.guestlist_link_password_state(l, p_password);
   if v_state <> 'ok' then return jsonb_build_object('state', v_state); end if;
-
-  if v_name is null or char_length(v_email) > 254 or v_email !~ '^[^\s@]+@[^\s@]+\.[^\s@]+$' then
-    return jsonb_build_object('state', 'details');
-  end if;
-  if v_insta !~ '^[A-Za-z0-9._]{1,30}$' then v_insta := null; end if;
-
-  if v_uid is null then
-    if (select count(*) from guestlist_link_tries where link_id = l.id and kind = 'sent'
-          and who = public.guestlist_link_caller() and tried_at > now() - interval '1 hour') >= 30 then
-      return jsonb_build_object('state', 'busy');
-    end if;
-    insert into guestlist_link_tries (link_id, who, kind) values (l.id, public.guestlist_link_caller(), 'sent');
-    if exists (select 1 from guestlist_entries g where g.event_id = e.id and g.guest_email = v_email
-                and not (g.status = 'revoked' and g.order_id is not null)) then
-      return jsonb_build_object('state', 'sent');
-    end if;
-  end if;
+  if btrim(coalesce(p.full_name, '')) = '' then return jsonb_build_object('state', 'details'); end if;
 
   -- Asked for, not granted: the host sees the +1 before they accept.
   v_plus := coalesce(p_plus_one, false) and e.plus_one_allowed;
-  -- Signed out, no account is linked here even if the address has one: it was
-  -- typed, not proved. The entry is theirs through the address itself.
   insert into guestlist_entries
       (event_id, guest_user_id, guest_email, guest_name, guest_phone, status, source,
        plus_one, plus_one_name, guest_link_id, guest_instagram, created_by)
-    values (e.id, v_uid, v_email, v_name, public.normalize_phone(p.phone), 'requested', 'request',
+    values (e.id, p.id, p.email, btrim(p.full_name), public.normalize_phone(p.phone), 'requested', 'request',
        v_plus, case when v_plus then nullif(left(btrim(coalesce(p_plus_one_name, '')), 80), '') end,
-       l.id, v_insta, v_uid);
+       l.id, substring(p.instagram from '^@?([A-Za-z0-9._]{1,30})$'), p.id);
   return jsonb_build_object('state', 'sent');
 end $$;
-revoke execute on function public.request_guestlist_spot(text, text, text, text, text, boolean, text) from public;
-grant execute on function public.request_guestlist_spot(text, text, text, text, text, boolean, text)
-  to anon, authenticated, service_role;
+revoke execute on function public.request_guestlist_spot(text, text, boolean, text) from public, anon;
+grant execute on function public.request_guestlist_spot(text, text, boolean, text) to authenticated, service_role;
 
 reset lock_timeout;

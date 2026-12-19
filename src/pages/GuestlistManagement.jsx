@@ -231,18 +231,15 @@ export default function GuestlistManagement() {
     }
   }
 
-  // Tell guests the host said yes. The guestlist invite goes to people from a
-  // guestlist link (they may have no account yet, and it says how to get in)
-  // and on paid events, where the ticket email is for buyers; everyone else on
-  // a free event gets the free ticket email.
-  async function emailApproved(list) {
-    const invite = list.filter((g) => !g.order_id && (event?.is_paid || g.guest_link_id));
-    if (!event?.is_paid) {
-      for (const g of list) {
-        if (g.guest_email && !g.guest_link_id) api.functions.invoke("sendTicketEmail", { entry_id: g.id }).catch(() => {});
-      }
+  // Tell guests the host said yes. People from a guestlist link get no email:
+  // they asked with an account, so the link page and the app show their pass.
+  async function emailApproved(all) {
+    const list = all.filter((g) => !g.guest_link_id);
+    if (event?.is_paid) return emailInvites(list.filter((g) => !g.order_id));
+    for (const g of list) {
+      if (g.guest_email) api.functions.invoke("sendTicketEmail", { entry_id: g.id }).catch(() => {});
     }
-    return emailInvites(invite);
+    return "";
   }
 
   async function sendEmailTargets() {
@@ -486,7 +483,7 @@ export default function GuestlistManagement() {
     if (event?.plus_one_allowed && g.status !== "checked_in") {
       a.push({ key: "plus", label: g.plus_one ? "Edit plus-one" : "Add a plus-one", tone: "muted", Icon: UserPlus, run: () => openPlusOne(g) });
     }
-    if ((g.status === "invited" || (g.status === "approved" && (event?.is_paid || g.guest_link_id))) && !g.order_id && g.guest_email) {
+    if ((g.status === "invited" || (g.status === "approved" && event?.is_paid)) && !g.order_id && g.guest_email) {
       a.push({ key: "email", label: g.invite_emailed_at ? "Email the invite again" : "Email the invite", tone: "muted", Icon: Mail, run: () => resendInvite(g) });
     }
     a.push({ key: "profile", label: "View profile", tone: "muted", Icon: User, run: () => setViewProfile(g) });
@@ -523,7 +520,7 @@ export default function GuestlistManagement() {
   // Added by a manager and never emailed (before this existed, or it failed).
   // Or accepted from a guestlist link of a paid event, when the email failed.
   const notEmailed = event?.status === "published" && !isOver(event)
-    ? guests.filter((g) => (g.status === "invited" || (g.status === "approved" && g.guest_link_id)) && !g.order_id && g.guest_email && !g.invite_emailed_at)
+    ? guests.filter((g) => g.status === "invited" && !g.order_id && g.guest_email && !g.invite_emailed_at)
     : [];
   const capacity = event?.capacity || null;
   const tierNames = [...new Set(ticketHolders.map((g) => g.tier_name).filter(Boolean))];
@@ -868,7 +865,7 @@ export default function GuestlistManagement() {
           <AlertDialogHeader>
             <AlertDialogTitle className="font-heading">Approve all {approveTargets?.length}?</AlertDialogTitle>
             <AlertDialogDescription>
-              {event?.is_paid ? "They all get in free" : "They all get a pass"}, and we email each of them.
+              {event?.is_paid ? "They all get in free, and their passes are ready straight away." : "Their passes are ready straight away."}
               {capacity ? ` That makes ${expected.length + (approveTargets?.length || 0)} of ${capacity}.` : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>

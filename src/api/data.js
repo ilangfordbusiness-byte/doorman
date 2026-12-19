@@ -2026,8 +2026,8 @@ const shortLinks = {
 // ---------------------------------------------------------------------------
 // Guestlist links (/g/<token>): people ask for a place, the host decides.
 // list/create/update/approve are for the event's managers (RLS). get,
-// checkPassword and request work signed out; see migration 20261225120000 for
-// the states they answer with.
+// checkPassword work signed out, request needs an account; see migration
+// 20261225120000 for the states they answer with.
 // ---------------------------------------------------------------------------
 const GUESTLIST_LINK_COLS = "id, event_id, label, token, password, max_people, closes_at, turned_off_at, created_at";
 const guestlistLinks = {
@@ -2072,10 +2072,9 @@ const guestlistLinks = {
     throwOn(error);
     return data;
   },
-  async request(token, { password = null, name = null, email = null, instagram = null, plus_one = false, plus_one_name = null } = {}) {
+  async request(token, { password = null, plus_one = false, plus_one_name = null } = {}) {
     const { data, error } = await supabase.rpc("request_guestlist_spot", {
-      p_token: String(token || ""), p_password: password, p_name: name, p_email: email,
-      p_instagram: instagram, p_plus_one: plus_one, p_plus_one_name: plus_one_name,
+      p_token: String(token || ""), p_password: password, p_plus_one: plus_one, p_plus_one_name: plus_one_name,
     });
     throwOn(error);
     return data;

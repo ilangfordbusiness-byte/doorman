@@ -3912,10 +3912,7 @@ begin
     if public.check_guestlist_password(v_token, ' sANTA ') <> 'ok' then
       raise exception 'FAIL: the password is not compared ignoring case';
     end if;
-    if public.request_guestlist_spot(v_token, 'nope', 'Maya', 'maya@link.dev') ->> 'state' <> 'wrong_password' then
-      raise exception 'FAIL: a request passed with a wrong password';
-    end if;
-    for v_i in 1..9 loop
+    for v_i in 1..10 loop
       v_t := public.check_guestlist_password(v_token, 'nope');
       if v_t <> 'wrong_password' then raise exception 'FAIL: wrong password % answered %', v_i, v_t; end if;
     end loop;
@@ -3926,42 +3923,41 @@ begin
     delete from public.guestlist_link_tries where link_id = v_l;
     perform pg_temp.ok('guestlist links: 10 wrong passwords lock the caller out');
 
-    -- signed out: details are needed; a repeat looks the same and adds nothing
-    perform pg_temp.go_anon();
-    if public.request_guestlist_spot(v_token, 'santa', 'Maya', 'maya') ->> 'state' <> 'details' then
-      raise exception 'FAIL: a request with no valid email was taken';
+    -- asking needs an account, and uses the account's own details
+    if has_function_privilege('anon', 'public.request_guestlist_spot(text, text, boolean, text)', 'execute') then
+      raise exception 'FAIL: a request is possible with no account';
     end if;
-    v_r := public.request_guestlist_spot(v_token, 'santa', '  Maya   Osei ', 'Maya@Link.dev', '@maya.osei', true, 'Fern');
+    update public.profiles set full_name = 'Dave Guest', instagram = '@dave.g' where id = dave;
+    update public.profiles set full_name = 'Bob Guest' where id = bob;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if public.request_guestlist_spot(v_token, 'nope') ->> 'state' <> 'wrong_password' then
+      raise exception 'FAIL: a request passed with a wrong password';
+    end if;
+    v_r := public.request_guestlist_spot(v_token, 'santa', true, 'Fern');
     if v_r ->> 'state' <> 'sent' then raise exception 'FAIL: request answered %', v_r; end if;
-    if public.request_guestlist_spot(v_token, 'santa', 'Maya', 'maya@link.dev') ->> 'state' <> 'sent' then
-      raise exception 'FAIL: a repeat shows that the address is on the list';
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'already' then
+      raise exception 'FAIL: a second request was taken';
+    end if;
+    if public.get_guestlist_link(v_token) ->> 'my_status' <> 'requested' then
+      raise exception 'FAIL: the guest does not see that they asked';
+    end if;
+    if exists (select 1 from public.guestlist_entries_view where event_id = v_ev and guest_link_label is not null) then
+      raise exception 'FAIL: the guest sees the name of the link';
     end if;
     perform pg_temp.impersonate(alice, 'alice@test.dev');
     select count(*) into v_count from public.guestlist_entries_view
-      where event_id = v_ev and status = 'requested' and guest_link_id = v_l and guest_user_id is null
-        and guest_name = 'Maya Osei' and guest_email = 'maya@link.dev' and guest_instagram = 'maya.osei'
+      where event_id = v_ev and status = 'requested' and guest_link_id = v_l and guest_user_id = dave
+        and guest_name = 'Dave Guest' and guest_email = 'dave@test.dev' and guest_instagram = 'dave.g'
         and guest_link_label = 'Front row' and plus_one and plus_one_name = 'Fern';
     if v_count <> 1 or (select count(*) from public.guestlist_entries_view where event_id = v_ev) <> 1 then
       raise exception 'FAIL: the host does not see exactly the one request';
     end if;
-    perform pg_temp.ok('guestlist links: a guest with no account asks once, and the host sees their details');
-
-    -- signed in: the account's own details, whatever was typed
-    perform pg_temp.impersonate(dave, 'dave@test.dev');
-    v_r := public.request_guestlist_spot(v_token, 'santa', 'Someone Else', 'someone@else.dev');
-    if v_r ->> 'state' <> 'sent' then raise exception 'FAIL: signed-in request answered %', v_r; end if;
-    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'already' then
-      raise exception 'FAIL: a second request was taken';
-    end if;
-    if (select count(*) from public.guestlist_entries_view where event_id = v_ev and guest_email = 'dave@test.dev'
-          and guest_link_label is null and guest_instagram is null) <> 1 then
-      raise exception 'FAIL: the request is not on the account, or the guest sees the name of the link';
-    end if;
-    perform pg_temp.ok('guestlist links: signed in, the request is made with the account');
+    perform pg_temp.ok('guestlist links: a guest asks once, with their account, and the host sees who it is');
 
     -- the limit, removed guests, off and closing time
-    perform pg_temp.go_anon();
-    if public.request_guestlist_spot(v_token, 'santa', 'Tom', 'tom@link.dev') ->> 'state' <> 'full' then
+    update public.event_guestlist_links set max_people = 1 where id = v_l;
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'full' then
       raise exception 'FAIL: the limit was passed';
     end if;
     perform pg_temp.impersonate(alice, 'alice@test.dev');
@@ -3972,14 +3968,14 @@ begin
     end if;
     perform pg_temp.impersonate(alice, 'alice@test.dev');
     update public.event_guestlist_links set turned_off_at = now() where id = v_l;
-    perform pg_temp.go_anon();
-    if public.request_guestlist_spot(v_token, 'santa', 'Tom', 'tom@link.dev') ->> 'state' <> 'off' then
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'off' then
       raise exception 'FAIL: a link that is off took a request';
     end if;
     perform pg_temp.impersonate(alice, 'alice@test.dev');
     update public.event_guestlist_links set turned_off_at = null, closes_at = now() - interval '1 minute' where id = v_l;
-    perform pg_temp.go_anon();
-    if public.request_guestlist_spot(v_token, 'santa', 'Tom', 'tom@link.dev') ->> 'state' <> 'closed' then
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'closed' then
       raise exception 'FAIL: a closed link took a request';
     end if;
     execute 'reset role';
