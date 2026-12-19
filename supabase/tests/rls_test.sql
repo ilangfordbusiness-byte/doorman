@@ -155,6 +155,22 @@ begin
     returning id into v_entry;
   perform pg_temp.ok('manager can add guests');
 
+  -- invite_emailed_at: written by the server only; managers read it, guests don't
+  execute 'reset role';
+  if has_column_privilege('authenticated', 'public.guestlist_entries', 'invite_emailed_at', 'insert, update, select')
+     or has_column_privilege('anon', 'public.guestlist_entries', 'invite_emailed_at', 'insert, update, select') then
+    raise exception 'FAIL: a client role can touch invite_emailed_at';
+  end if;
+  update public.guestlist_entries set invite_emailed_at = now() where id = v_entry;
+  perform pg_temp.impersonate(alice, 'alice@test.dev');
+  select invite_emailed_at into v_ts from public.guestlist_entries_view where id = v_entry;
+  if v_ts is null then raise exception 'FAIL: the host cannot see that an invite was emailed'; end if;
+  perform pg_temp.impersonate(bob, 'bob@test.dev');
+  select count(*) into v_count from public.guestlist_entries_view where id = v_entry and invite_emailed_at is null;
+  if v_count <> 1 then raise exception 'FAIL: a guest sees the invite email stamp, or lost their entry'; end if;
+  perform pg_temp.impersonate(alice, 'alice@test.dev');
+  perform pg_temp.ok('invite_emailed_at: server writes it, managers read it, guests get null');
+
   -- ---- dave the stranger ----
   perform pg_temp.impersonate(dave, 'dave@test.dev');
   select count(*) into v_count from public.events where host_id = alice;
@@ -1699,7 +1715,7 @@ begin
     execute 'reset role';
     update public.profiles set role = 'user' where id = dave;
     if (select fee_percent from public.events where id = v_fee_ev) is not null
-       or (select fee_percent from public.app_config) <> 2.4 then
+       or (select fee_percent from public.app_config) <> 4 then
       raise exception 'FAIL: an admin wrote a fee through the client API';
     end if;
     perform pg_temp.ok('an admin has no direct client write on fees (edge function only)');
@@ -1805,7 +1821,7 @@ begin
     begin delete from public.app_config; exception when others then null; end;
     execute 'reset role';
     select * into r from public.app_config;
-    if (select count(*) from public.app_config) <> 1 or r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45
+    if (select count(*) from public.app_config) <> 1 or r.fee_percent <> 4 or r.fee_fixed_gbp_minor <> 45
        or r.fee_fixed_aed_minor <> 200 then
       raise exception 'FAIL: a client changed the default fee: %', row_to_json(r);
     end if;
@@ -1820,7 +1836,7 @@ begin
     begin update public.app_config set fee_fixed_aed_minor = 2001; exception when check_violation then null; end;
     execute 'reset role';
     select * into r from public.app_config;
-    if r.fee_percent <> 2.4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
+    if r.fee_percent <> 4 or r.fee_fixed_gbp_minor <> 45 or r.fee_fixed_eur_minor <> 45
        or r.fee_fixed_usd_minor <> 45 or r.fee_fixed_aed_minor <> 200 then
       raise exception 'FAIL: an out-of-range default fee was stored: %', row_to_json(r);
     end if;
@@ -1834,7 +1850,7 @@ begin
       raise exception 'FAIL: service role could not change the default fee: %', row_to_json(r);
     end if;
     -- Back to the seeded default for everything that runs after this.
-    update public.app_config set fee_percent = 2.4, fee_fixed_gbp_minor = 45, fee_fixed_eur_minor = 45,
+    update public.app_config set fee_percent = 4, fee_fixed_gbp_minor = 45, fee_fixed_eur_minor = 45,
       fee_fixed_usd_minor = 45, fee_fixed_aed_minor = 200, fee_updated_by = null, fee_updated_at = null;
     perform pg_temp.ok('service role changes the default fee inside its limits (0-20%, 0-500, AED 0-2000)');
 
@@ -3786,6 +3802,60 @@ begin
 
     delete from public.ticket_tiers where event_id = v_ev;
     delete from public.events where id = v_ev;
+  end;
+
+  -- Guest status rules (20261224130000): the host decides who is on the list.
+  execute 'reset role';
+  declare
+    v_paid uuid;
+    v_free uuid;
+    v_req uuid;
+    v_from text;
+  begin
+    insert into public.events (host_id, title, date, start_time, status, is_public, is_paid)
+      values (alice, 'Paid night', current_date + 30, '20:00', 'published', true, true) returning id into v_paid;
+    insert into public.events (host_id, title, date, start_time, status, is_public, is_paid)
+      values (alice, 'Free night', current_date + 30, '20:00', 'published', true, false) returning id into v_free;
+
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    begin
+      perform public.join_public_event(v_paid);
+      raise exception 'FAIL: a guest joined a paid event without a ticket' using errcode = 'assert_failure';
+    exception when raise_exception then null;
+    end;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source)
+      values (v_paid, dave, 'dave@test.dev', 'requested', 'request') returning id into v_req;
+    foreach v_from in array array['requested', 'waitlist', 'denied', 'revoked'] loop
+      execute 'reset role';
+      update public.guestlist_entries set status = v_from where id = v_req;
+      perform pg_temp.impersonate(dave, 'dave@test.dev');
+      begin
+        update public.guestlist_entries set status = 'approved' where id = v_req;
+        raise exception 'FAIL: a guest approved their own % entry', v_from using errcode = 'assert_failure';
+      exception when check_violation or insufficient_privilege then null;
+      end;
+    end loop;
+    execute 'reset role';
+    if (select status from public.guestlist_entries where id = v_req) <> 'revoked' then
+      raise exception 'FAIL: a guest changed the status of their entry';
+    end if;
+    perform pg_temp.ok('a guest cannot approve themselves or join a paid event without a ticket');
+
+    -- The host can, and a free public event stays open to join and rejoin.
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.guestlist_entries set status = 'approved' where id = v_req;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    v_req := public.join_public_event(v_free);
+    execute 'reset role';
+    update public.guestlist_entries set status = 'denied' where id = v_req;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    update public.guestlist_entries set status = 'approved' where id = v_req;
+    execute 'reset role';
+    if (select count(*) from public.guestlist_entries where guest_user_id = dave and event_id in (v_paid, v_free) and status = 'approved') <> 2 then
+      raise exception 'FAIL: the host could not approve, or a free event could not be joined';
+    end if;
+    delete from public.events where id in (v_paid, v_free);
+    perform pg_temp.ok('the host approves requests; a free public event can be joined');
   end;
 
   execute 'reset role';
