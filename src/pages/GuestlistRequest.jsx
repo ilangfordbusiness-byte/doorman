@@ -5,6 +5,9 @@ import { ArrowRight, Check, Clock, Loader2, Lock, Mail } from "lucide-react";
 import { api } from "@/api/data";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/AuthContext";
+import { isNative } from "@/lib/native";
+import { APP_STORE_URL } from "@/lib/appStore";
+import { isIOS } from "@/lib/calendar";
 import { coverStyleFor } from "@/lib/eventCover";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -302,14 +305,15 @@ export default function GuestlistRequest() {
             {step === "check-email" && (
               <Result Icon={Mail} tone="bg-primary text-white" title="Confirm your email">
                 Tap the link we sent to <span className="font-semibold text-white [overflow-wrap:anywhere] inline-block">{form.email.trim()}</span>. It brings you back here and sends your request.
+                <p className="mt-4 rounded-2xl bg-amber-300/15 text-amber-200 font-semibold px-4 py-3">Not there? Check your spam or junk folder.</p>
                 {notice && <p role="status" className="text-emerald-300 mt-3">{notice}</p>}
                 <Problem text={error} />
-                <button type="button" disabled={busy} onClick={resend} className="block mx-auto mt-5 text-[13px] font-semibold text-white underline underline-offset-4">Send it again</button>
+                <button type="button" disabled={busy} onClick={resend} className="block mx-auto mt-4 text-[13px] font-semibold text-white underline underline-offset-4">Send it again</button>
               </Result>
             )}
             {step === "reset-sent" && (
               <Result Icon={Mail} tone="bg-primary text-white" title="Check your inbox">
-                Use the link in the email to set a new password, then open this guestlist link again.
+                Use the link in the email to set a new password, then open this guestlist link again. Not there? Check your spam or junk folder.
                 <button type="button" onClick={() => go("signin")} className="block mx-auto mt-5 text-[13px] font-semibold text-white underline underline-offset-4">Back to sign in</button>
               </Result>
             )}
@@ -317,12 +321,14 @@ export default function GuestlistRequest() {
             {step === "sent" && (
               <Result Icon={Clock} tone="bg-amber-300 text-black" title={mine === "waitlist" ? "You're on the waitlist" : "Request sent"}>
                 {first ? `Thanks ${first}. ` : ""}{host} will decide. Open this link again any time to see the answer.
+                <InTheApp email={user?.email} text="It's in your DoorMan account too, under Discover > Invites." />
               </Result>
             )}
             {step === "going" && (
               <Result Icon={Check} tone="bg-emerald-400 text-black" title="You're on the list">
                 {first ? `See you there, ${first}. ` : ""}Show your pass at the door.
                 <Button asChild className="w-full h-14 rounded-2xl text-base font-bold mt-5"><Link to={`/pass/${ev.id}`}>Open my pass</Link></Button>
+                <InTheApp email={user?.email} text="Your ticket is in your DoorMan account too, under Discover > Invites." />
               </Result>
             )}
             {step === "stopped" && <Result Icon={Lock} tone="bg-white/15" title={stop[0]}>{stop[1]}</Result>}
@@ -333,6 +339,19 @@ export default function GuestlistRequest() {
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+// The place belongs to the account, so it is in the app like any other ticket.
+// The store page shows "Open" when the app is already installed.
+function InTheApp({ email, text }) {
+  return (
+    <div className="mt-4 pt-4 border-t border-white/10 text-[13px]">
+      <p>{text}</p>
+      {isIOS() && !isNative() && (
+        <p className="mt-1.5"><a href={APP_STORE_URL} className="font-semibold text-white underline underline-offset-4">Open the app</a> and sign in with <span className="[overflow-wrap:anywhere]">{email}</span></p>
+      )}
     </div>
   );
 }

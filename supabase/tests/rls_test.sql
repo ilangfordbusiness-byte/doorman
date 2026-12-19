@@ -3863,6 +3863,7 @@ begin
   declare
     v_ev uuid;
     v_l uuid;
+    v_l2 uuid;
     v_token text;
     v_r jsonb;
     v_t text;
@@ -3953,6 +3954,23 @@ begin
       raise exception 'FAIL: the host does not see exactly the one request';
     end if;
     perform pg_temp.ok('guestlist links: a guest asks once, with their account, and the host sees who it is');
+
+    -- once approved it is a ticket like a bought one: in Invites, on Discover, with a pass
+    update public.guestlist_entries set status = 'approved' where event_id = v_ev and guest_user_id = dave;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if not exists (select 1 from jsonb_array_elements(public.get_guest_dashboard() -> 'inviteEvents') x
+                    where x ->> 'id' = v_ev::text and x ->> 'guestStatus' = 'approved') then
+      raise exception 'FAIL: an approved guest has no ticket in Invites';
+    end if;
+    if not exists (select 1 from jsonb_array_elements(public.get_discover_feed() -> 'events') x
+                    where x -> 'event' ->> 'id' = v_ev::text and x ->> 'holdsTicket' = 'true') then
+      raise exception 'FAIL: Discover does not show the ticket';
+    end if;
+    select id into v_l2 from public.guestlist_entries_view where event_id = v_ev;
+    if coalesce(public.my_qr_payload(v_l2), '') = '' then
+      raise exception 'FAIL: an approved guest has no pass';
+    end if;
+    perform pg_temp.ok('guestlist links: an approved guest has a normal ticket in their account');
 
     -- the limit, removed guests, off and closing time
     update public.event_guestlist_links set max_people = 1 where id = v_l;
