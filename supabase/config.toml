@@ -481,6 +481,11 @@ verify_jwt = false
 [functions.notifyTierOpen]
 verify_jwt = false
 
+# notifyGuestApproved: the "you're on the list" push, called by the
+# guestlist_entries_approved_push trigger with AUTOMATION_SECRET.
+[functions.notifyGuestApproved]
+verify_jwt = false
+
 # walletPass: the web "Add to Apple Wallet" link is a plain browser navigation
 # with no Authorization header; its HMAC signature is the authentication. The
 # POST paths verify the user JWT in the function (getVerifiedCaller).

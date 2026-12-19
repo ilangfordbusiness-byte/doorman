@@ -135,6 +135,7 @@ supabase/
                      a device and no guest-list entry for it; one SQL query,
                      `push_users_without_entry`),
                      eventPushCopy.ts (the words of the new-event push),
+                     approvedPushCopy.ts (the words of the approval push),
                      tierPushCopy.ts (the words of the new-tier push, and the
                      price a buyer pays per `fee_mode`)
   tests/             SQL test suites: rls_test, dashboard_test, storage_test
@@ -196,6 +197,8 @@ notifications (`notifyEventCreated`, `notifyEventUpdate`, `notifyChatMessage`,
 event goes live; called by database triggers, see below),
 `notifyTierOpen` (the new-tier push: one push to people with no ticket when
 new tickets of a live event go on sale; called by a cron sweep, see below),
+`notifyGuestApproved` (the "you're on the list" push; called by a database
+trigger, see below),
 `announcePush` (one-off push to every device, run by hand; dry run unless
 the body carries `confirm: "send"`),
 `unsubscribeEmail` (email opt-out, HMAC-token auth),
@@ -323,6 +326,17 @@ name. Body: `New tickets on sale: <tier> · £25`, or `New tickets on sale from
 £25` for several tiers; the price is what the buyer pays (`fee_mode`, fee from
 `loadEventFee`). The tap opens `/event/<id>`. End-to-end check against a local
 stack: `node scripts/check-new-tier-push.mjs`.
+
+Approval push (`notifyGuestApproved`, migration `20261226120000`): when the host
+approves someone who asked (`requested`, `waitlist`, `denied` or `revoked` to
+`approved`, no order, not by the guest themselves), that guest gets one push:
+"You're on the list", which opens `/pass/<id>`. The statement trigger
+`guestlist_entries_approved_push` makes one batch per statement, so "Approve all"
+is one call per 100 guests. `guestlist_approval_pushes` (service-role only) has
+one row per entry for its whole life, so approving again sends nothing, and
+`take_guest_approval_push` gives a batch out one time, to the guests who are
+still approved. Not sent for a night that is over (from noon of the next day).
+Guests a manager adds (`invited`) get the invite email, not this push.
 
 Tier release rules (migration `20261222120000`): a host decides when each
 tier goes on sale and what happens then, in the tier sheet of the edit page.

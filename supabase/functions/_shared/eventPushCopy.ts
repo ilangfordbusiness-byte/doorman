@@ -33,11 +33,15 @@ export function shortEventDate(date: unknown): string {
   return `${parts.weekday} ${parts.day} ${parts.month}`;
 }
 
-export function newEventPushCopy(event: EventRow): { title: string; body: string } {
-  const day = shortEventDate(event?.date);
+// "Sat 13 Dec, 21:00 GMT"
+export function eventWhen(event: EventRow): string {
   const time = typeof event?.start_time === 'string' && event.start_time
     ? `${event.start_time.slice(0, 5)}${timeZoneSuffix(event)}` : '';
-  const when = [day, time].filter(Boolean).join(', ');
+  return [shortEventDate(event?.date), time].filter(Boolean).join(', ');
+}
+
+export function newEventPushCopy(event: EventRow): { title: string; body: string } {
+  const when = eventWhen(event);
   // A host can hide the location until a guest is approved; the people this
   // push goes to are not approved guests.
   const place = event?.hide_location_until_approved

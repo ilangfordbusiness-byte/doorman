@@ -4002,5 +4002,96 @@ begin
     perform pg_temp.ok('guestlist links: limit, removed guests, off and closing time');
   end;
 
+
+  -- "You're on the list" push (20261226120000).
+  execute 'reset role';
+  declare
+    v_ev uuid; v_old uuid;
+    v_dave uuid; v_bob uuid; v_inv uuid; v_late uuid;
+    v_batch uuid; v_batch2 uuid;
+    v_take jsonb;
+  begin
+    if has_table_privilege('anon', 'public.guestlist_approval_pushes', 'select, insert, update, delete')
+       or has_table_privilege('authenticated', 'public.guestlist_approval_pushes', 'select, insert, update, delete')
+       or has_function_privilege('anon', 'public.take_guest_approval_push(uuid, interval)', 'execute')
+       or has_function_privilege('authenticated', 'public.take_guest_approval_push(uuid, interval)', 'execute')
+       or not has_function_privilege('service_role', 'public.take_guest_approval_push(uuid, interval)', 'execute') then
+      raise exception 'FAIL: privileges on the approval push are wrong';
+    end if;
+    delete from public.user_blocks where alice in (blocker_id, blocked_id);
+    update public.profiles set banned_at = null where id in (bob, dave);
+
+    insert into public.events (host_id, title, date, start_time, status, is_public, requests_open)
+      values (alice, 'Approve night', current_date + 30, '20:00', 'published', true, true) returning id into v_ev;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source)
+      values (v_ev, dave, 'dave@test.dev', 'requested', 'request') returning id into v_dave;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source)
+      values (v_ev, bob, 'bob@test.dev', 'waitlist', 'request') returning id into v_bob;
+    insert into public.guestlist_entries (event_id, guest_email, status, source)
+      values (v_ev, 'invited@test.dev', 'invited', 'manual') returning id into v_inv;
+
+    -- the host approves all in one statement: one batch; an invite is not a request
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.guestlist_entries set status = 'approved' where event_id = v_ev;
+    execute 'reset role';
+    select count(*) into v_count from public.guestlist_approval_pushes where event_id = v_ev;
+    if v_count <> 2 then raise exception 'FAIL: % entries claimed, expected 2', v_count; end if;
+    if (select count(distinct batch_id) from public.guestlist_approval_pushes where event_id = v_ev) <> 1 then
+      raise exception 'FAIL: approve all made more than one batch';
+    end if;
+    if exists (select 1 from public.guestlist_approval_pushes where entry_id = v_inv) then
+      raise exception 'FAIL: an invited guest got an approval push';
+    end if;
+    perform pg_temp.ok('approval push: approve all is one batch of the guests who asked');
+
+    -- someone removed before the send is left out; a batch is given out once
+    select batch_id into v_batch from public.guestlist_approval_pushes where entry_id = v_dave;
+    update public.guestlist_entries set status = 'denied' where id = v_bob;
+    v_take := public.take_guest_approval_push(v_batch);
+    if v_take ->> 'outcome' <> 'send' or v_take -> 'user_ids' <> to_jsonb(array[dave]) then
+      raise exception 'FAIL: take answered %', v_take;
+    end if;
+    if public.take_guest_approval_push(v_batch) ->> 'outcome' <> 'already'
+       or public.take_guest_approval_push(gen_random_uuid()) ->> 'outcome' <> 'not_found' then
+      raise exception 'FAIL: a batch was given out twice, or an unknown one was found';
+    end if;
+    -- approved again: the same entry never pushes a second time
+    update public.guestlist_entries set status = 'approved' where id = v_bob;
+    if (select batch_id from public.guestlist_approval_pushes where entry_id = v_bob) <> v_batch then
+      raise exception 'FAIL: an entry was claimed again';
+    end if;
+    perform pg_temp.ok('approval push: one per guest, only to those still approved, and once');
+
+    -- a guest who joins a free event themselves is not told what they just did
+    update public.guestlist_entries set status = 'requested' where id = v_dave;
+    delete from public.guestlist_approval_pushes where entry_id = v_dave;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    perform public.join_public_event(v_ev);
+    execute 'reset role';
+    if (select status from public.guestlist_entries where id = v_dave) <> 'approved'
+       or exists (select 1 from public.guestlist_approval_pushes where entry_id = v_dave) then
+      raise exception 'FAIL: a guest who joined got an approval push';
+    end if;
+
+    -- old batches and nights that are over send nothing
+    insert into public.events (host_id, title, date, start_time, status, is_public)
+      values (alice, 'Last week', current_date - 7, '20:00', 'published', true) returning id into v_old;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source)
+      values (v_old, dave, 'dave@test.dev', 'requested', 'request') returning id into v_late;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.guestlist_entries set status = 'approved' where id = v_late;
+    execute 'reset role';
+    select batch_id into v_batch2 from public.guestlist_approval_pushes where entry_id = v_late;
+    if public.take_guest_approval_push(v_batch2) ->> 'outcome' is distinct from 'over' then
+      raise exception 'FAIL: a night that is over still pushed';
+    end if;
+    update public.guestlist_approval_pushes set taken_at = null, created_at = now() - interval '1 hour' where entry_id = v_late;
+    if public.take_guest_approval_push(v_batch2) ->> 'outcome' is distinct from 'expired' then
+      raise exception 'FAIL: an old batch still pushed';
+    end if;
+    delete from public.events where id in (v_ev, v_old);
+    perform pg_temp.ok('approval push: not for joining yourself, a night that is over, or an old batch');
+  end;
+
   execute 'reset role';
 end $test$;
