@@ -3858,5 +3858,148 @@ begin
     perform pg_temp.ok('the host approves requests; a free public event can be joined');
   end;
 
+  -- Guestlist links (20261225120000).
+  execute 'reset role';
+  declare
+    v_ev uuid;
+    v_l uuid;
+    v_l2 uuid;
+    v_token text;
+    v_r jsonb;
+    v_t text;
+    v_i int;
+  begin
+    insert into public.events (host_id, title, date, start_time, status, is_public, is_paid, plus_one_allowed)
+      values (alice, 'Link night', current_date + 30, '20:00', 'published', true, true, true) returning id into v_ev;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    insert into public.event_guestlist_links (event_id, label, password, max_people)
+      values (v_ev, 'Front row', 'Santa', 2) returning id, token into v_l, v_token;
+    if v_token !~ '^[A-Za-z0-9_-]{12}$' then raise exception 'FAIL: link token is %', v_token; end if;
+    begin
+      update public.event_guestlist_links set password = 'abc' where id = v_l;
+      raise exception 'FAIL: a password of 3 characters was stored' using errcode = 'assert_failure';
+    exception when check_violation then null;
+    end;
+
+    -- strangers: no read, no write, no password in the public answer
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if exists (select 1 from public.event_guestlist_links) then
+      raise exception 'FAIL: a stranger reads guestlist links';
+    end if;
+    begin
+      insert into public.event_guestlist_links (event_id, label) values (v_ev, 'Mine');
+      raise exception 'FAIL: a stranger made a guestlist link' using errcode = 'assert_failure';
+    exception when insufficient_privilege then null;
+    end;
+    update public.event_guestlist_links set password = null where id = v_l;
+    perform pg_temp.go_anon();
+    v_r := public.get_guestlist_link(v_token);
+    if v_r ->> 'state' <> 'open' or (v_r ->> 'needs_password')::boolean is not true
+       or v_r::text ilike '%santa%' or public.get_guestlist_link('nope') is not null then
+      raise exception 'FAIL: public link answer is %', v_r;
+    end if;
+    execute 'reset role';
+    if has_table_privilege('anon', 'public.event_guestlist_links', 'select')
+       or has_table_privilege('anon', 'public.guestlist_link_tries', 'select, insert, delete')
+       or has_table_privilege('authenticated', 'public.guestlist_link_tries', 'select, insert, delete')
+       or has_column_privilege('authenticated', 'public.guestlist_entries', 'guest_link_id', 'insert, update')
+       or has_column_privilege('authenticated', 'public.guestlist_entries', 'guest_instagram', 'insert, update') then
+      raise exception 'FAIL: a client role has too much on guestlist links';
+    end if;
+    perform pg_temp.ok('guestlist links: managers only; the public answer says a password is needed, not what it is');
+
+    -- wrong passwords are counted and lock; the right one does not pass while locked
+    perform pg_temp.go_anon();
+    if public.check_guestlist_password(v_token, ' sANTA ') <> 'ok' then
+      raise exception 'FAIL: the password is not compared ignoring case';
+    end if;
+    for v_i in 1..10 loop
+      v_t := public.check_guestlist_password(v_token, 'nope');
+      if v_t <> 'wrong_password' then raise exception 'FAIL: wrong password % answered %', v_i, v_t; end if;
+    end loop;
+    if public.check_guestlist_password(v_token, 'Santa') <> 'locked' then
+      raise exception 'FAIL: not locked after 10 wrong passwords';
+    end if;
+    execute 'reset role';
+    delete from public.guestlist_link_tries where link_id = v_l;
+    perform pg_temp.ok('guestlist links: 10 wrong passwords lock the caller out');
+
+    -- asking needs an account, and uses the account's own details
+    if has_function_privilege('anon', 'public.request_guestlist_spot(text, text, boolean, text)', 'execute') then
+      raise exception 'FAIL: a request is possible with no account';
+    end if;
+    update public.profiles set full_name = 'Dave Guest', instagram = '@dave.g' where id = dave;
+    update public.profiles set full_name = 'Bob Guest' where id = bob;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if public.request_guestlist_spot(v_token, 'nope') ->> 'state' <> 'wrong_password' then
+      raise exception 'FAIL: a request passed with a wrong password';
+    end if;
+    v_r := public.request_guestlist_spot(v_token, 'santa', true, 'Fern');
+    if v_r ->> 'state' <> 'sent' then raise exception 'FAIL: request answered %', v_r; end if;
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'already' then
+      raise exception 'FAIL: a second request was taken';
+    end if;
+    if public.get_guestlist_link(v_token) ->> 'my_status' <> 'requested' then
+      raise exception 'FAIL: the guest does not see that they asked';
+    end if;
+    if exists (select 1 from public.guestlist_entries_view where event_id = v_ev and guest_link_label is not null) then
+      raise exception 'FAIL: the guest sees the name of the link';
+    end if;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    select count(*) into v_count from public.guestlist_entries_view
+      where event_id = v_ev and status = 'requested' and guest_link_id = v_l and guest_user_id = dave
+        and guest_name = 'Dave Guest' and guest_email = 'dave@test.dev' and guest_instagram = 'dave.g'
+        and guest_link_label = 'Front row' and plus_one and plus_one_name = 'Fern';
+    if v_count <> 1 or (select count(*) from public.guestlist_entries_view where event_id = v_ev) <> 1 then
+      raise exception 'FAIL: the host does not see exactly the one request';
+    end if;
+    perform pg_temp.ok('guestlist links: a guest asks once, with their account, and the host sees who it is');
+
+    -- once approved it is a ticket like a bought one: in Invites, on Discover, with a pass
+    update public.guestlist_entries set status = 'approved' where event_id = v_ev and guest_user_id = dave;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if not exists (select 1 from jsonb_array_elements(public.get_guest_dashboard() -> 'inviteEvents') x
+                    where x ->> 'id' = v_ev::text and x ->> 'guestStatus' = 'approved') then
+      raise exception 'FAIL: an approved guest has no ticket in Invites';
+    end if;
+    if not exists (select 1 from jsonb_array_elements(public.get_discover_feed() -> 'events') x
+                    where x -> 'event' ->> 'id' = v_ev::text and x ->> 'holdsTicket' = 'true') then
+      raise exception 'FAIL: Discover does not show the ticket';
+    end if;
+    select id into v_l2 from public.guestlist_entries_view where event_id = v_ev;
+    if coalesce(public.my_qr_payload(v_l2), '') = '' then
+      raise exception 'FAIL: an approved guest has no pass';
+    end if;
+    perform pg_temp.ok('guestlist links: an approved guest has a normal ticket in their account');
+
+    -- the limit, removed guests, off and closing time
+    update public.event_guestlist_links set max_people = 1 where id = v_l;
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'full' then
+      raise exception 'FAIL: the limit was passed';
+    end if;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.guestlist_entries set status = 'denied' where event_id = v_ev and guest_user_id = dave;
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'declined' then
+      raise exception 'FAIL: a removed guest could ask again';
+    end if;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.event_guestlist_links set turned_off_at = now() where id = v_l;
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'off' then
+      raise exception 'FAIL: a link that is off took a request';
+    end if;
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
+    update public.event_guestlist_links set turned_off_at = null, closes_at = now() - interval '1 minute' where id = v_l;
+    perform pg_temp.impersonate(bob, 'bob@test.dev');
+    if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'closed' then
+      raise exception 'FAIL: a closed link took a request';
+    end if;
+    execute 'reset role';
+    delete from public.events where id = v_ev;
+    perform pg_temp.ok('guestlist links: limit, removed guests, off and closing time');
+  end;
+
   execute 'reset role';
 end $test$;

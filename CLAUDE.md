@@ -170,6 +170,7 @@ dev.sh               One-command local stack
 | `/friends`, `/profile` | Friends, Profile | everyone |
 | `/u/:id` | PublicProfile (the profile's share link: name, photo, socials, city and counts from `get_public_profile`, never email or phone; add-friend when signed in) | everyone, no session needed |
 | `/invite/:code` | InvitePage | invitee |
+| `/g/:token` | GuestlistRequest (guestlist link: password, account, request; `/g/*` is not a universal link, so it opens in the browser) | everyone; asking needs an account, made on the page |
 | `/pass/:id` | GuestPass (QR) | guest |
 | `/scanner` | DoormanScanner | host, co-host, staff |
 | `/scan` | DoorLinkScanner (DoormanScanner in link mode: scan and check in for one event, nothing else; the token is in the URL fragment only, `/scan#<token>`) | anyone who holds a door scanner link; no session needed |
@@ -241,6 +242,20 @@ The `/scan` page has four plain screens with no camera: the link is incomplete
 (no token, or one that lost characters), does not work (a whole token that is
 not a link), has been turned off (revoked, event over or cancelled, also in
 the middle of scanning), and too many attempts.
+
+Guestlist links (`event_guestlist_links`, migration `20261225120000`): a manager
+makes links on the guestlist page (RLS, no edge function), each with an optional
+password (a word or digits, case ignored), name, limit and closing time. The
+guest page (`/g/<token>`): password, then make an account or sign in on the same
+page, then the request goes to the host by itself. What the guest wants to send
+waits in localStorage meanwhile, because Google, the confirmation email and the
+switch to the signed-in routes all leave the page. `request_guestlist_spot`
+needs an account and uses its name, email and Instagram. A link never lets
+anyone in: the host approves, one by one or with "Approve all". No email is sent
+for these approvals: the same link shows the answer and opens the pass.
+`get_guestlist_link` says whether a password is needed, never what it is. Limits,
+in SQL (`guestlist_link_tries`): 10 wrong passwords per caller in 15 minutes, 200
+per link in an hour.
 
 Every outgoing email gets the Gmail dark mode treatment in `_shared/gmailDark.ts`
 (called from `withFooter`): Gmail-only gradient pins for the dark backgrounds,

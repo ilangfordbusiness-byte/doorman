@@ -94,7 +94,8 @@ export default function EventJoinActions({ event, me, myEntry, soldOut = false, 
   }
 
   if (isPaid) {
-    if (active) return null;
+    // Someone who asked for a guestlist place can still buy a ticket.
+    if (active && status !== "requested") return null;
     if (soldOut || onSaleFrom) {
       return (
         <Button disabled className="w-full h-14 rounded-xl font-bold text-base gap-2 opacity-60">
