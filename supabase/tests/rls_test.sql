@@ -3812,10 +3812,10 @@ begin
     v_req uuid;
     v_from text;
   begin
-    insert into public.events (host_id, title, date, status, is_public, is_paid)
-      values (alice, 'Paid night', current_date + 30, 'published', true, true) returning id into v_paid;
-    insert into public.events (host_id, title, date, status, is_public, is_paid)
-      values (alice, 'Free night', current_date + 30, 'published', true, false) returning id into v_free;
+    insert into public.events (host_id, title, date, start_time, status, is_public, is_paid)
+      values (alice, 'Paid night', current_date + 30, '20:00', 'published', true, true) returning id into v_paid;
+    insert into public.events (host_id, title, date, start_time, status, is_public, is_paid)
+      values (alice, 'Free night', current_date + 30, '20:00', 'published', true, false) returning id into v_free;
 
     perform pg_temp.impersonate(dave, 'dave@test.dev');
     begin
