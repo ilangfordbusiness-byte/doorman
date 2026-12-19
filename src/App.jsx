@@ -61,6 +61,7 @@ const Unsubscribe = lazy(() => import('./pages/Unsubscribe'));
 const NativeReturn = lazy(() => import('./pages/NativeReturn'));
 const DoorLists = lazy(() => import('./pages/DoorLists'));
 const DoorListCheckIn = lazy(() => import('./pages/DoorListCheckIn'));
+const GuestlistRequest = lazy(() => import('./pages/GuestlistRequest'));
 const ShortLink = lazy(() => import('./pages/ShortLink'));
 const DoorLinkScanner = lazy(() => import('./pages/DoorLinkScanner'));
 
@@ -158,9 +159,9 @@ const AuthenticatedApp = () => {
     } else if (authError.type === 'auth_required') {
       // Logged-out visitors can PREVIEW a shared event, business page or
       // profile and sign up only when they try to join. Only the bare
-      // event/invite/business/profile pages open this way; every deeper or
+      // event/invite/business/profile/guestlist-link pages open this way; every deeper or
       // unrelated route still shows the sign-in screen.
-      if (/^\/(event|invite|b|u)\/[^/]+$/.test(pathname)) {
+      if (/^\/(event|invite|b|u|g)\/[^/]+$/.test(pathname)) {
         return (
           <Suspense fallback={<PageLoader />}>
             <Routes>
@@ -168,6 +169,7 @@ const AuthenticatedApp = () => {
               <Route path="/invite/:code" element={<InvitePage />} />
               <Route path="/b/:id" element={<PublicBusiness />} />
               <Route path="/u/:id" element={<PublicProfile />} />
+              <Route path="/g/:token" element={<GuestlistRequest />} />
             </Routes>
           </Suspense>
         );
@@ -215,6 +217,7 @@ const AuthenticatedApp = () => {
         <Route path="*" element={<PageNotFound />} />
       </Route>
       <Route path="/pass/:id" element={<GuestPass />} />
+      <Route path="/g/:token" element={<GuestlistRequest />} />
       <Route path="/scanner" element={<DoormanScanner />} />
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/business/:id/edit" element={<EditBusinessAccount />} />

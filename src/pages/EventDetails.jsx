@@ -471,7 +471,8 @@ export default function EventDetails() {
       bar = { title: status === "checked_in" ? "You're checked in ✓" : status === "invited" ? "You're on the list ✓" : "You're going ✓", tone: "text-emerald-300",
         sub: eventTimeRange(event) ? `Doors ${time12(event.start_time)}` : "", action: { label: "View pass", to: `/pass/${id}`, light: true } };
     } else if (status === "requested") {
-      bar = { title: "Request sent", tone: "text-amber-300", sub: "The host will review your request" };
+      bar = { title: "Request sent", tone: "text-amber-300", sub: "The host will review your request",
+        ...(event.is_paid && fromPrice != null ? { action: { label: "Get tickets", onClick: scrollToJoin, subtle: true } } : {}) };
     } else if (event.is_paid && onSaleFrom) {
       bar = { title: "Tickets on sale soon", tone: "text-sky-300", sub: longDateTime(onSaleFrom), action: { label: "＋ Calendar", onClick: () => addToCalendar(), subtle: true } };
     } else if (allSoldOut) {

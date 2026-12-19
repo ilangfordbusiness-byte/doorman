@@ -25,6 +25,7 @@ import PhoneInput from "@/components/PhoneInput";
 import { normalizePhone, formatPhoneDisplay } from "@/lib/phone";
 import FriendProfile from "../components/FriendProfile";
 import AddPeople from "@/components/guestlist/AddPeople";
+import GuestlistLinks from "@/components/guestlist/GuestlistLinks";
 
 export default function GuestlistManagement() {
   const { id } = useParams();
@@ -38,6 +39,11 @@ export default function GuestlistManagement() {
   // Guests about to be emailed their invite, once the host confirms.
   const [emailTargets, setEmailTargets] = useState(null);
   const [emailing, setEmailing] = useState(false);
+  // Guestlist links: null until loaded (also when that failed: the row stays hidden).
+  const [links, setLinks] = useState(null);
+  const [linksOpen, setLinksOpen] = useState(false);
+  // Requests about to be approved together, once the host confirms.
+  const [approveTargets, setApproveTargets] = useState(null);
   const [guests, setGuests] = useState([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -76,6 +82,7 @@ export default function GuestlistManagement() {
   useEffect(() => {
     loadData();
     loadFriends();
+    api.guestlistLinks.list(id).then(setLinks).catch((e) => console.error(e));
   }, [id]);
 
   async function loadFriends() {
@@ -119,11 +126,8 @@ export default function GuestlistManagement() {
       const statusLabel = { waitlist: "moved to waitlist", approved: "approved", denied: "removed", revoked: "revoked" }[status] || status;
       toast({ title: `Guest ${statusLabel}` });
       // Email the guest their free ticket (QR + pass link) once approved.
-      // On a paid event the ticket email is for buyers: an accepted request gets
-      // the guestlist invite instead.
-      if (status === "approved" && guest.guest_email) {
-        if (!event?.is_paid) api.functions.invoke("sendTicketEmail", { entry_id: guest.id }).catch(() => {});
-        else if (!guest.order_id) emailInvites([guest]).then((text) => text && toast({ title: `Guest ${statusLabel}`, description: text }));
+      if (status === "approved") {
+        emailApproved([guest]).then((text) => text && toast({ title: `Guest ${statusLabel}`, description: text }));
       }
       await loadData();
     } finally {
@@ -225,6 +229,20 @@ export default function GuestlistManagement() {
       console.error(e);
       return "The invite email couldn't be sent.";
     }
+  }
+
+  // Tell guests the host said yes. The guestlist invite goes to people from a
+  // guestlist link (they may have no account yet, and it says how to get in)
+  // and on paid events, where the ticket email is for buyers; everyone else on
+  // a free event gets the free ticket email.
+  async function emailApproved(list) {
+    const invite = list.filter((g) => !g.order_id && (event?.is_paid || g.guest_link_id));
+    if (!event?.is_paid) {
+      for (const g of list) {
+        if (g.guest_email && !g.guest_link_id) api.functions.invoke("sendTicketEmail", { entry_id: g.id }).catch(() => {});
+      }
+    }
+    return emailInvites(invite);
   }
 
   async function sendEmailTargets() {
@@ -395,6 +413,25 @@ export default function GuestlistManagement() {
     }
   }
 
+  async function approveAll() {
+    if (!approveTargets || bulkBusy) return;
+    setBulkBusy(true);
+    try {
+      const ids = new Set(await api.guestlistLinks.approve(approveTargets.map((g) => g.id)));
+      const done = approveTargets.filter((g) => ids.has(g.id));
+      setApproveTargets(null);
+      await loadData();
+      const emailed = await emailApproved(done);
+      toast({ title: `${done.length} approved`, description: emailed || undefined });
+      loadData();
+    } catch (e) {
+      toast({ title: e?.message || "Couldn't approve them", variant: "destructive" });
+      loadData();
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   // ---- selection / bulk ----
   const exitSelect = () => { setSelectMode(false); setSelected(new Set()); };
   const toggleSel = (g) => setSelected((prev) => {
@@ -411,11 +448,8 @@ export default function GuestlistManagement() {
         const updates = { status };
         if (status === "approved" && !g.qr_secret) updates.qr_secret = crypto.randomUUID();
         await api.entities.GuestlistEntry.update(g.id, updates);
-        if (status === "approved" && g.guest_email && !event?.is_paid) {
-          api.functions.invoke("sendTicketEmail", { entry_id: g.id }).catch(() => {});
-        }
       }
-      const emailed = status === "approved" && event?.is_paid ? await emailInvites(targets.filter((g) => !g.order_id)) : "";
+      const emailed = status === "approved" ? await emailApproved(targets) : "";
       const label = { approved: "approved", waitlist: "moved to waitlist", denied: "removed" }[status] || status;
       toast({ title: `${targets.length} guest${targets.length === 1 ? "" : "s"} ${label}`, description: emailed || undefined });
       exitSelect();
@@ -452,7 +486,7 @@ export default function GuestlistManagement() {
     if (event?.plus_one_allowed && g.status !== "checked_in") {
       a.push({ key: "plus", label: g.plus_one ? "Edit plus-one" : "Add a plus-one", tone: "muted", Icon: UserPlus, run: () => openPlusOne(g) });
     }
-    if ((g.status === "invited" || (g.status === "approved" && event?.is_paid)) && !g.order_id && g.guest_email) {
+    if ((g.status === "invited" || (g.status === "approved" && (event?.is_paid || g.guest_link_id))) && !g.order_id && g.guest_email) {
       a.push({ key: "email", label: g.invite_emailed_at ? "Email the invite again" : "Email the invite", tone: "muted", Icon: Mail, run: () => resendInvite(g) });
     }
     a.push({ key: "profile", label: "View profile", tone: "muted", Icon: User, run: () => setViewProfile(g) });
@@ -473,6 +507,8 @@ export default function GuestlistManagement() {
     || (g.guest_email || "").toLowerCase().includes(q)
     || (g.plus_one_name || "").toLowerCase().includes(q)
     || (g.guest_phone || "").includes(q)
+    || (g.guest_instagram || "").toLowerCase().includes(q.replace(/^@/, ""))
+    || (g.guest_link_label || "").toLowerCase().includes(q)
     || (!!qDigits && (g.guest_phone || "").replace(/\D/g, "").includes(qDigits));
 
   // Groups (whole list, not the search).
@@ -485,8 +521,9 @@ export default function GuestlistManagement() {
   const others = guests.filter((g) => ["waitlist", "denied", "revoked"].includes(g.status));
   const plusOnes = expected.filter((g) => g.plus_one).length;
   // Added by a manager and never emailed (before this existed, or it failed).
+  // Or accepted from a guestlist link of a paid event, when the email failed.
   const notEmailed = event?.status === "published" && !isOver(event)
-    ? guests.filter((g) => g.status === "invited" && !g.order_id && g.guest_email && !g.invite_emailed_at)
+    ? guests.filter((g) => (g.status === "invited" || (g.status === "approved" && g.guest_link_id)) && !g.order_id && g.guest_email && !g.invite_emailed_at)
     : [];
   const capacity = event?.capacity || null;
   const tierNames = [...new Set(ticketHolders.map((g) => g.tier_name).filter(Boolean))];
@@ -511,12 +548,19 @@ export default function GuestlistManagement() {
   }[activeFilter].filter(matches);
   if (activeFilter === "in") list = [...list].sort((a, b) => String(b.checked_in_at || "").localeCompare(String(a.checked_in_at || "")));
   else if (activeFilter !== "requests") list = [...list].sort(byName); // requests stay newest first
+  // Someone who asked for a place and has since bought a ticket.
+  const buyers = new Set(ticketHolders.map((g) => (g.guest_email || "").toLowerCase()).filter(Boolean));
+  const withTicket = (g) => (g.status === "requested" && buyers.has((g.guest_email || "").toLowerCase()) ? { ...g, has_ticket: true } : g);
+
+  // "Approve all" takes what the host sees (a search narrows it), less anyone
+  // who has bought a ticket since they asked.
+  const approvable = activeFilter === "requests" ? list.filter((g) => !withTicket(g).has_ticket) : [];
   const showRequestCard = activeFilter === "all" && requests.length > 0 && !q && !selectMode;
   const zone = eventZone(event);
   const clock = (ts) => (ts ? new Date(ts).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zone }) : "");
 
   const rowProps = (g) => ({
-    guest: g,
+    guest: withTicket(g),
     picture: profiles?.[g.guest_email?.toLowerCase()]?.picture,
     selectMode,
     selected: selected.has(g.id),
@@ -530,7 +574,7 @@ export default function GuestlistManagement() {
     onDecline: (x) => updateStatus(x, "denied"),
   });
 
-  const sheet = actionTarget ? guests.find((g) => g.id === actionTarget.id) || actionTarget : null;
+  const sheet = actionTarget ? withTicket(guests.find((g) => g.id === actionTarget.id) || actionTarget) : null;
 
   return (
     <div className={cn("max-w-lg mx-auto px-4 pt-4", selectMode ? "pb-28" : "pb-8")}>
@@ -617,6 +661,21 @@ export default function GuestlistManagement() {
         </div>
       )}
 
+      {/* Guestlist links: people ask, the host decides. */}
+      {links && event && !isOver(event) && !selectMode && (
+        <button type="button" onClick={() => { setLinksOpen(true); loadData(); }}
+          className="w-full mt-2.5 rounded-2xl border border-border/60 bg-secondary/40 px-3.5 py-3 flex items-center gap-3 text-left">
+          <Link2 className="w-5 h-5 text-primary shrink-0" />
+          <span className="flex-1 min-w-0">
+            <span className="block text-sm font-semibold">Guestlist link</span>
+            <span className="block text-xs text-muted-foreground truncate">
+              {links.length ? `${links.length} link${links.length === 1 ? "" : "s"} · ${guests.filter((g) => g.guest_link_id).length} asked` : "Send it out, people ask, you accept"}
+            </span>
+          </span>
+          <ChevronRight className="w-4 h-4 text-muted-foreground shrink-0" />
+        </button>
+      )}
+
       {/* Search + filters: stay at the top while the list scrolls. */}
       <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 px-4 pt-3 pb-2 bg-background/85 backdrop-blur-xl">
         <div className="relative">
@@ -676,11 +735,14 @@ export default function GuestlistManagement() {
         </div>
       )}
 
-      {activeFilter === "requests" && requests.length > 1 && !selectMode && (
-        <div className="flex items-center justify-between mt-2 mb-1 px-1">
-          <p className="text-xs text-muted-foreground">Newest first</p>
-          <button type="button" onClick={() => { setSelected(new Set(requests.map((g) => g.id))); setSelectMode(true); }}
-            className="text-xs font-semibold text-emerald-400">Approve several</button>
+      {activeFilter === "requests" && approvable.length > 1 && !selectMode && (
+        <div className="mt-2 mb-2.5">
+          <button type="button" onClick={() => setApproveTargets(approvable)} disabled={bulkBusy}
+            className="w-full h-14 rounded-2xl bg-emerald-500 text-black font-heading font-bold text-base flex items-center justify-center gap-2 active:scale-[0.98] transition-transform disabled:opacity-60">
+            <Check className="w-5 h-5" strokeWidth={3} /> Approve all {approvable.length}
+          </button>
+          <button type="button" onClick={() => { setSelected(new Set()); setSelectMode(true); }}
+            className="w-full h-9 mt-0.5 text-xs font-medium text-muted-foreground">Choose who to approve</button>
         </div>
       )}
 
@@ -737,6 +799,20 @@ export default function GuestlistManagement() {
         </DrawerContent>
       </Drawer>
 
+      {/* Guestlist links */}
+      <Drawer open={linksOpen} onOpenChange={setLinksOpen}>
+        <DrawerContent className="bg-card border-border">
+          <DrawerTitle className="sr-only">Guestlist links</DrawerTitle>
+          <div className="max-w-lg mx-auto w-full px-4 pb-6 pt-1 max-h-[80vh] overflow-y-auto">
+            {event && links && (
+              <GuestlistLinks event={event} links={links} guests={guests}
+                onChange={(l) => setLinks((prev) => (prev.some((x) => x.id === l.id) ? prev.map((x) => (x.id === l.id ? l : x)) : [...prev, l]))}
+                onSeeRequests={() => { setLinksOpen(false); setFilter("requests"); }} />
+            )}
+          </div>
+        </DrawerContent>
+      </Drawer>
+
       {/* Add guests */}
       <Drawer open={addOpen} onOpenChange={setAddOpen}>
         <DrawerContent className="bg-card border-border">
@@ -786,6 +862,24 @@ export default function GuestlistManagement() {
           </div>
         </DrawerContent>
       </Drawer>
+
+      <AlertDialog open={!!approveTargets} onOpenChange={(open) => { if (!open && !bulkBusy) setApproveTargets(null); }}>
+        <AlertDialogContent className="bg-card border-border max-w-sm rounded-xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-heading">Approve all {approveTargets?.length}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {event?.is_paid ? "They all get in free" : "They all get a pass"}, and we email each of them.
+              {capacity ? ` That makes ${expected.length + (approveTargets?.length || 0)} of ${capacity}.` : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={bulkBusy}>Not yet</AlertDialogCancel>
+            <AlertDialogAction disabled={bulkBusy} className="bg-emerald-500 text-black hover:bg-emerald-400" onClick={(e) => { e.preventDefault(); approveAll(); }}>
+              {bulkBusy ? "Approving…" : "Approve all"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!emailTargets} onOpenChange={(open) => { if (!open && !emailing) setEmailTargets(null); }}>
         <AlertDialogContent className="bg-card border-border max-w-sm rounded-xl">
@@ -932,11 +1026,15 @@ function ago(ts) {
 
 // The line under a guest's name: how they got on the list.
 function guestLine(g) {
-  if (g.status === "requested") return { Icon: Clock, text: `Asked ${g.created_date || g.created_at ? `${ago(g.created_date || g.created_at)} ago` : "to come"}`, cls: "text-amber-300" };
+  if (g.status === "requested") {
+    const when = g.created_date || g.created_at ? `${ago(g.created_date || g.created_at)} ago` : "to come";
+    return { Icon: Clock, text: g.has_ticket ? `Has a ticket · ${when}` : g.guest_instagram ? `@${g.guest_instagram} · ${when}` : g.guest_link_label ? `${g.guest_link_label} · ${when}` : `Asked ${when}`, cls: "text-amber-300" };
+  }
   if (g.status === "waitlist") return { Icon: Clock, text: "Waitlist", cls: "text-muted-foreground" };
   if (g.status === "denied") return { Icon: X, text: "Removed", cls: "text-muted-foreground" };
   if (g.status === "revoked") return { Icon: X, text: "Pass revoked", cls: "text-muted-foreground" };
   if (g.order_id) return { Icon: Ticket, text: g.tier_name || "Ticket", cls: "text-violet-300" };
+  if (g.guest_link_label) return { Icon: Link2, text: g.guest_link_label, cls: "text-sky-300" };
   if (g.source === "invite_link") return { Icon: Link2, text: "Joined with your invite link", cls: "text-sky-300" };
   if (g.source === "partiful") return { Icon: Mail, text: "Imported", cls: "text-sky-300" };
   return { Icon: Mail, text: "On the guestlist", cls: "text-sky-300" };
@@ -1041,6 +1139,8 @@ function GuestCard({ g, picture, inAt, busy, plusOneAllowed, actions, onRun, onC
       <div className="mt-5 rounded-2xl bg-secondary/40 border border-border/60 divide-y divide-border/60 text-sm">
         {g.order_id && <InfoRow label="Ticket" value={g.tier_name || "Ticket"} />}
         {contact && <InfoRow label="Contact" value={contact} />}
+        {g.guest_instagram && <InfoRow label="Instagram" value={<a href={`https://instagram.com/${g.guest_instagram}`} target="_blank" rel="noreferrer" className="text-primary">@{g.guest_instagram}</a>} />}
+        {g.guest_link_label && <InfoRow label="Came from" value={g.guest_link_label} />}
         {g.invite_emailed_at && <InfoRow label="Invite emailed" value={`${ago(g.invite_emailed_at)} ago`} />}
         {(plusOneAllowed || g.plus_one) && (
           <div className="flex items-center justify-between gap-3 px-3.5 py-3">

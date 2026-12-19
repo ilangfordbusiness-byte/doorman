@@ -17,6 +17,7 @@
 //   /business/:id/invite            "Join <business> on DoorMan"
 //   /dj/:id                         DJ profile (get_dj_link_preview)
 //   /u/:id                          shared profile (get_public_profile)
+//   /g/:token                       "Guestlist · <event>" (get_guestlist_link)
 // Everything is read with the anon key, so only already-public data shows:
 // published events, valid invite codes, the business_public view, and the DJ
 // RPC (which returns null for anyone not billed on a public event), and the
@@ -103,6 +104,18 @@ async function fetchPreview({ type, id, code, slug }) {
     if (type === "invite" && code) {
       const ev = await rpc("get_event_by_invite", { p_invite_code: code });
       return ev && ev.title ? { title: ev.title, image: ev.cover_image, description: oneLine(ev.description) } : null;
+    }
+    // Guestlist link: ask the host for a place.
+    if (type === "guestlist" && code) {
+      const link = await rpc("get_guestlist_link", { p_token: code });
+      const ev = link?.event;
+      if (!ev?.title) return null;
+      const when = dayLabel(ev.date);
+      return {
+        title: `Guestlist · ${ev.title}`,
+        image: ev.cover_image,
+        description: `${when ? `${when}. ` : ""}Ask for a place on the guestlist.`,
+      };
     }
     // Ticket checkout, incl. the door QR (/event/:id/checkout?door=...).
     if (type === "checkout" && id) {
@@ -219,6 +232,7 @@ async function fetchPreview({ type, id, code, slug }) {
 const PATHS = {
   event: ({ id }) => `/event/${id}`,
   invite: ({ code }) => `/invite/${code}`,
+  guestlist: ({ code }) => `/g/${encodeURIComponent(code)}`,
   checkout: ({ id }) => `/event/${id}/checkout`,
   pass: ({ id }) => `/pass/${id}`,
   business: ({ id }) => `/b/${id}`,

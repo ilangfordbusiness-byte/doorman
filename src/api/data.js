@@ -2023,6 +2023,65 @@ const shortLinks = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Guestlist links (/g/<token>): people ask for a place, the host decides.
+// list/create/update/approve are for the event's managers (RLS). get,
+// checkPassword and request work signed out; see migration 20261225120000 for
+// the states they answer with.
+// ---------------------------------------------------------------------------
+const GUESTLIST_LINK_COLS = "id, event_id, label, token, password, max_people, closes_at, turned_off_at, created_at";
+const guestlistLinks = {
+  async list(eventId) {
+    const { data, error } = await supabase.from("event_guestlist_links")
+      .select(GUESTLIST_LINK_COLS).eq("event_id", eventId).order("created_at", { ascending: true });
+    throwOn(error);
+    return data ?? [];
+  },
+  async create(eventId, { label, password, max_people, closes_at }) {
+    const { data, error } = await supabase.from("event_guestlist_links")
+      .insert({ event_id: eventId, label, password, max_people, closes_at }).select(GUESTLIST_LINK_COLS).single();
+    throwOn(error);
+    return data;
+  },
+  async update(id, patch) {
+    const { data, error } = await supabase.from("event_guestlist_links")
+      .update(patch).eq("id", id).select(GUESTLIST_LINK_COLS).single();
+    throwOn(error);
+    return data;
+  },
+  // Accept many requests at once. Only rows that are still requests change, so
+  // one that was removed meanwhile on another phone stays removed. Returns the
+  // ids that were accepted.
+  async approve(ids) {
+    const done = [];
+    for (let i = 0; i < ids.length; i += 100) {
+      const { data, error } = await supabase.from("guestlist_entries")
+        .update({ status: "approved" }).in("id", ids.slice(i, i + 100)).eq("status", "requested").select("id");
+      throwOn(error);
+      done.push(...(data ?? []).map((r) => r.id));
+    }
+    return done;
+  },
+  async get(token) {
+    const { data, error } = await supabase.rpc("get_guestlist_link", { p_token: String(token || "") });
+    throwOn(error);
+    return data;
+  },
+  async checkPassword(token, password) {
+    const { data, error } = await supabase.rpc("check_guestlist_password", { p_token: String(token || ""), p_password: password });
+    throwOn(error);
+    return data;
+  },
+  async request(token, { password = null, name = null, email = null, instagram = null, plus_one = false, plus_one_name = null } = {}) {
+    const { data, error } = await supabase.rpc("request_guestlist_spot", {
+      p_token: String(token || ""), p_password: password, p_name: name, p_email: email,
+      p_instagram: instagram, p_plus_one: plus_one, p_plus_one_name: plus_one_name,
+    });
+    throwOn(error);
+    return data;
+  },
+};
+
 const appConfig = {
   async iosMinVersion() {
     const { data, error } = await supabase.from("app_config").select("ios_min_version").maybeSingle();
@@ -2184,4 +2243,4 @@ const doorScan = {
   },
 };
 
-export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, profiles, safety, social, appConfig, wallet, shortLinks, doorLinks, doorScan };
+export const api = { entities, auth, functions, integrations, admin, businesses, push, djs, profiles, safety, social, appConfig, wallet, shortLinks, guestlistLinks, doorLinks, doorScan };
