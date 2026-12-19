@@ -24,6 +24,7 @@ import { useProfiles } from "@/hooks/useProfiles";
 import PhoneInput from "@/components/PhoneInput";
 import { normalizePhone, formatPhoneDisplay } from "@/lib/phone";
 import FriendProfile from "../components/FriendProfile";
+import AddPeople from "@/components/guestlist/AddPeople";
 
 export default function GuestlistManagement() {
   const { id } = useParams();
@@ -33,7 +34,10 @@ export default function GuestlistManagement() {
   // List filter (chips) and, under Tickets, one tier.
   const [filter, setFilter] = useState("all");
   const [tier, setTier] = useState(null);
-  const [addTab, setAddTab] = useState("friends");
+  const [addTab, setAddTab] = useState("people");
+  // Guests about to be emailed their invite, once the host confirms.
+  const [emailTargets, setEmailTargets] = useState(null);
+  const [emailing, setEmailing] = useState(false);
   const [guests, setGuests] = useState([]);
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
@@ -199,66 +203,111 @@ export default function GuestlistManagement() {
     }
   }
 
-  async function addFriendToGuestlist(friend) {
-    if (busyRef.current.has(friend.email)) return;
-    const existing = guests.find((g) => g.guest_email === friend.email);
-    if (existing) {
+  // Email guests their invite (server: managers only, one email per guest).
+  // Returns what happened in words. A failed email never undoes the add: the
+  // guest is on the list and can be emailed again from the page.
+  async function emailInvites(entries, resend = false) {
+    const ids = entries.filter((g) => g?.id && g.guest_email).map((g) => g.id);
+    if (!ids.length) return "";
+    try {
+      const { data } = await api.functions.invoke("sendGuestInvite", { event_id: id, entry_ids: ids, resend });
+      if (data?.reason) return data.reason;
+      const sent = data?.sent || 0;
+      const one = ids.length === 1;
+      if (one && sent) return "Invite emailed.";
+      if (one) return data?.failed ? "The invite email couldn't be sent." : resend ? "Not sent: they were emailed in the last hour, or opted out of emails." : "No email sent: they opted out of DoorMan emails.";
+      const missed = ids.length - sent;
+      return `${sent} invite${sent === 1 ? "" : "s"} emailed.${missed ? ` ${missed} not sent.` : ""}`;
+    } catch (e) {
+      console.error(e);
+      return "The invite email couldn't be sent.";
+    }
+  }
+
+  async function sendEmailTargets() {
+    if (!emailTargets || emailing) return;
+    setEmailing(true);
+    const result = await emailInvites(emailTargets);
+    setEmailing(false);
+    setEmailTargets(null);
+    toast({ title: result });
+    loadData();
+  }
+
+  async function resendInvite(guest) {
+    if (busyRef.current.has(guest.id)) return;
+    markBusy(guest.id, true);
+    const result = await emailInvites([guest], true);
+    toast({ title: result });
+    await loadData();
+    markBusy(guest.id, false);
+  }
+
+  const isOnList = (email) => guests.some((g) => (g.guest_email || "").toLowerCase() === (email || "").toLowerCase());
+
+  async function addPerson(person) {
+    if (busyRef.current.has(person.email)) return;
+    if (isOnList(person.email)) {
       toast({ title: "Already on guestlist", variant: "destructive" });
       return;
     }
-    markBusy(friend.email, true);
+    markBusy(person.email, true);
     try {
-      await api.entities.GuestlistEntry.create({
+      const entry = await api.entities.GuestlistEntry.create({
         event_id: id,
-        guest_email: friend.email,
-        guest_name: friend.name,
+        guest_email: person.email,
+        guest_name: person.name,
         guest_phone: "",
         status: "invited",
         source: "manual",
         qr_secret: crypto.randomUUID(),
       });
-      toast({ title: `${friend.name} invited!` });
+      const emailed = await emailInvites([entry]);
+      toast({ title: `${person.name || "Guest"} is on the list`, description: emailed });
       await loadData();
+    } catch (e) {
+      toast({ title: e?.message || "Couldn't add them", variant: "destructive" });
     } finally {
-      markBusy(friend.email, false);
+      markBusy(person.email, false);
     }
   }
 
   async function addGuest() {
-    if (!newGuest.email && !newGuest.phone) {
+    const email = newGuest.email.trim().toLowerCase();
+    const phone = normalizePhone(newGuest.phone);
+    if (!email && !phone) {
       toast({ title: "Email or phone required", variant: "destructive" });
       return;
     }
-    setAdding(true);
-
-    const email = newGuest.email.trim().toLowerCase();
-    const phone = normalizePhone(newGuest.phone);
-    const existing = guests.find(
-      (g) =>
-        (email && (g.guest_email || "").toLowerCase() === email) ||
-        (phone && normalizePhone(g.guest_phone || "") === phone)
-    );
-    if (existing) {
-      toast({ title: "Guest already on list", variant: "destructive" });
-      setAdding(false);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      toast({ title: "Check the email address", variant: "destructive" });
       return;
     }
-
-    await api.entities.GuestlistEntry.create({
-      event_id: id,
-      guest_email: email,
-      guest_name: newGuest.name,
-      guest_phone: phone,
-      status: "invited",
-      source: "manual",
-      qr_secret: crypto.randomUUID(),
-    });
-
-    toast({ title: "Guest added!" });
-    setNewGuest({ name: "", email: "", phone: "" });
-    setAddOpen(false);
-    setAdding(false);
-    loadData();
+    if ((email && isOnList(email)) || (phone && guests.some((g) => normalizePhone(g.guest_phone || "") === phone))) {
+      toast({ title: "Guest already on list", variant: "destructive" });
+      return;
+    }
+    setAdding(true);
+    try {
+      const entry = await api.entities.GuestlistEntry.create({
+        event_id: id,
+        guest_email: email,
+        guest_name: newGuest.name,
+        guest_phone: phone,
+        status: "invited",
+        source: "manual",
+        qr_secret: crypto.randomUUID(),
+      });
+      const emailed = email ? await emailInvites([entry]) : "No email address, so let them know yourself.";
+      toast({ title: "Guest added!", description: emailed });
+      setNewGuest({ name: "", email: "", phone: "" });
+      setAddOpen(false);
+      loadData();
+    } catch (e) {
+      toast({ title: e?.message || "Couldn't add them", variant: "destructive" });
+    } finally {
+      setAdding(false);
+    }
   }
 
   // Parse pasted/CSV lines into {name, email}. A line is "Name, email", just an
@@ -302,11 +351,12 @@ export default function GuestlistManagement() {
     }
     setImporting(true);
     try {
-      await api.entities.GuestlistEntry.bulkCreate(rows);
+      const created = await api.entities.GuestlistEntry.bulkCreate(rows);
       const skipped = parsed.length - rows.length;
+      const emailed = await emailInvites(created);
       toast({
         title: `${rows.length} added to the guestlist`,
-        description: skipped > 0 ? `${skipped} skipped (blank or already on the list)` : undefined,
+        description: [emailed, skipped > 0 ? `${skipped} skipped (blank or already on the list).` : ""].filter(Boolean).join(" ") || undefined,
       });
       setImportText("");
       setAddOpen(false);
@@ -398,6 +448,9 @@ export default function GuestlistManagement() {
     if (event?.plus_one_allowed && g.status !== "checked_in") {
       a.push({ key: "plus", label: g.plus_one ? "Edit plus-one" : "Add a plus-one", tone: "muted", Icon: UserPlus, run: () => openPlusOne(g) });
     }
+    if (g.status === "invited" && !g.order_id && g.guest_email) {
+      a.push({ key: "email", label: g.invite_emailed_at ? "Email the invite again" : "Email the invite", tone: "muted", Icon: Mail, run: () => resendInvite(g) });
+    }
     a.push({ key: "profile", label: "View profile", tone: "muted", Icon: User, run: () => setViewProfile(g) });
     if (["requested", "waitlist"].includes(g.status)) {
       a.push({ key: "deny", label: "Remove", tone: "deny", Icon: X, run: () => updateStatus(g, "denied") });
@@ -427,6 +480,10 @@ export default function GuestlistManagement() {
   const onList = expected.filter((g) => !g.order_id);
   const others = guests.filter((g) => ["waitlist", "denied", "revoked"].includes(g.status));
   const plusOnes = expected.filter((g) => g.plus_one).length;
+  // Added by a manager and never emailed (before this existed, or it failed).
+  const notEmailed = event?.status === "published" && !isOver(event)
+    ? guests.filter((g) => g.status === "invited" && !g.order_id && g.guest_email && !g.invite_emailed_at)
+    : [];
   const capacity = event?.capacity || null;
   const tierNames = [...new Set(ticketHolders.map((g) => g.tier_name).filter(Boolean))];
   const night = isEventNight(event) || inside.length > 0;
@@ -605,6 +662,16 @@ export default function GuestlistManagement() {
         </button>
       )}
 
+      {notEmailed.length > 0 && ["all", "list"].includes(activeFilter) && !q && !selectMode && (
+        <div className="mt-2 rounded-2xl border border-sky-400/25 bg-sky-400/5 p-3 flex items-center gap-3">
+          <Mail className="w-4 h-4 text-sky-300 shrink-0" />
+          <p className="flex-1 min-w-0 text-sm">
+            <span className="font-semibold">{notEmailed.length} guest{notEmailed.length === 1 ? " hasn't" : "s haven't"}</span> been emailed {notEmailed.length === 1 ? "an invite" : "their invites"}
+          </p>
+          <Button size="sm" className="rounded-full h-9 px-3.5 shrink-0" onClick={() => setEmailTargets(notEmailed)}>Email {notEmailed.length === 1 ? "now" : "them"}</Button>
+        </div>
+      )}
+
       {activeFilter === "requests" && requests.length > 1 && !selectMode && (
         <div className="flex items-center justify-between mt-2 mb-1 px-1">
           <p className="text-xs text-muted-foreground">Newest first</p>
@@ -671,41 +738,28 @@ export default function GuestlistManagement() {
         <DrawerContent className="bg-card border-border">
           <DrawerTitle className="sr-only">Add guests</DrawerTitle>
           <div className="max-w-lg mx-auto w-full px-4 pb-6 pt-1 max-h-[80vh] overflow-y-auto">
-            <p className="font-heading font-bold text-lg mb-3">Add guests</p>
+            <p className="font-heading font-bold text-lg">Add guests</p>
+            <p className="text-xs text-muted-foreground mt-0.5 mb-3">
+              {event?.is_paid ? "Everyone you add gets in free. To sell to them, share the event link instead." : "Everyone you add gets a pass straight away."}
+            </p>
             <div role="tablist" className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-secondary/60 border border-border mb-4">
-              {[["friends", "Friends"], ["one", "One person"], ["list", "Paste a list"]].map(([v, l]) => (
+              {[["people", "Find people"], ["one", "By email"], ["list", "Paste a list"]].map(([v, l]) => (
                 <button key={v} type="button" role="tab" aria-selected={addTab === v} onClick={() => setAddTab(v)}
                   className={cn("rounded-lg py-2 text-xs font-medium", addTab === v ? "bg-primary text-primary-foreground" : "text-muted-foreground")}>{l}</button>
               ))}
             </div>
 
-            {addTab === "friends" && (friends.length === 0 ? (
-              <p className="text-sm text-muted-foreground text-center py-8">No friends on DoorMan yet. Add people from the Friends tab, or add someone by email.</p>
-            ) : (
-              <div className="space-y-1">
-                {friends.map((f) => {
-                  const added = guests.some((g) => (g.guest_email || "").toLowerCase() === (f.email || "").toLowerCase());
-                  const inviting = busyKeys.has(f.email);
-                  return (
-                    <div key={f.email} className="flex items-center gap-3 px-1 py-1.5">
-                      <Avatar src={f.picture} name={f.name || f.email} size="w-9 h-9" textClass="text-xs" />
-                      <span className="flex-1 text-sm font-medium truncate">{f.name || f.email}</span>
-                      <button type="button" onClick={() => addFriendToGuestlist(f)} disabled={added || inviting}
-                        className={cn("h-8 px-3 rounded-full text-xs font-semibold", added || inviting ? "bg-secondary text-muted-foreground" : "bg-primary text-primary-foreground")}>
-                        {added ? "Added" : inviting ? "Adding…" : "Add"}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
+            {addTab === "people" && (
+              <AddPeople friends={friends} myEmail={me?.email} onList={isOnList} busy={(email) => busyKeys.has(email)} onAdd={addPerson}
+                onAddByEmail={(name) => { setNewGuest((p) => ({ ...p, name })); setAddTab("one"); }} />
+            )}
 
             {addTab === "one" && (
               <div className="space-y-2.5">
                 <Input placeholder="Name" value={newGuest.name} onChange={(e) => setNewGuest((p) => ({ ...p, name: e.target.value }))} className="bg-secondary/50 border-border h-12 rounded-xl" />
                 <Input placeholder="Email" type="email" value={newGuest.email} onChange={(e) => setNewGuest((p) => ({ ...p, email: e.target.value }))} className="bg-secondary/50 border-border h-12 rounded-xl" />
                 <PhoneInput value={newGuest.phone} onChange={(v) => setNewGuest((p) => ({ ...p, phone: v }))} placeholder="Phone" className="h-12" />
-                <p className="text-[11px] text-muted-foreground">An email or a phone number is needed. With an email they get their pass by email.</p>
+                <p className="text-[11px] text-muted-foreground">{event?.status === "published" ? "With an email, we send them an invite with a link to their pass. They open it by signing in or signing up with that email." : "An email or a phone number is needed. Invites can be emailed once the event is published."}</p>
                 <Button className="w-full h-12 rounded-xl" onClick={addGuest} disabled={adding}>{adding ? "Adding…" : "Add to guestlist"}</Button>
               </div>
             )}
@@ -722,12 +776,29 @@ export default function GuestlistManagement() {
                   <Button variant="outline" className="h-12 rounded-xl" onClick={() => csvRef.current?.click()} disabled={importing}>Upload CSV</Button>
                 </div>
                 <input ref={csvRef} type="file" accept=".csv,text/csv" hidden onChange={onCsvFile} />
-                <p className="text-[11px] text-muted-foreground">Matches accounts by email and skips anyone already on the list.</p>
+                <p className="text-[11px] text-muted-foreground">{event?.status === "published" ? "Everyone with an email gets an invite with a link to their pass." : "Invites can be emailed once the event is published."} Anyone already on the list is skipped.</p>
               </div>
             )}
           </div>
         </DrawerContent>
       </Drawer>
+
+      <AlertDialog open={!!emailTargets} onOpenChange={(open) => { if (!open && !emailing) setEmailTargets(null); }}>
+        <AlertDialogContent className="bg-card border-border max-w-sm rounded-xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="font-heading">Email {emailTargets?.length} invite{emailTargets?.length === 1 ? "" : "s"}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Each guest gets one email with the event details and a link to their pass.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={emailing}>Not now</AlertDialogCancel>
+            <AlertDialogAction disabled={emailing} onClick={(e) => { e.preventDefault(); sendEmailTargets(); }}>
+              {emailing ? "Sending…" : "Send"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={!!revokeTarget} onOpenChange={(open) => { if (!open && !revoking) setRevokeTarget(null); }}>
         <AlertDialogContent className="bg-card border-border max-w-sm rounded-xl">
@@ -808,6 +879,12 @@ function isEventNight(event) {
   const end = eventEndTs(event) ?? start + 6 * 3600e3;
   const now = Date.now();
   return now >= start - 6 * 3600e3 && now <= end + 6 * 3600e3;
+}
+
+// Over: the same end as the door view, so late arrivals can still be invited.
+function isOver(event) {
+  const start = eventStartTs(event);
+  return start != null && Date.now() > (eventEndTs(event) ?? start + 6 * 3600e3) + 6 * 3600e3;
 }
 
 // Check-ins per 15 minutes over the last two hours.
@@ -960,6 +1037,7 @@ function GuestCard({ g, picture, inAt, busy, plusOneAllowed, actions, onRun, onC
       <div className="mt-5 rounded-2xl bg-secondary/40 border border-border/60 divide-y divide-border/60 text-sm">
         {g.order_id && <InfoRow label="Ticket" value={g.tier_name || "Ticket"} />}
         {contact && <InfoRow label="Contact" value={contact} />}
+        {g.invite_emailed_at && <InfoRow label="Invite emailed" value={`${ago(g.invite_emailed_at)} ago`} />}
         {(plusOneAllowed || g.plus_one) && (
           <div className="flex items-center justify-between gap-3 px-3.5 py-3">
             <span className="text-muted-foreground">Plus-one</span>

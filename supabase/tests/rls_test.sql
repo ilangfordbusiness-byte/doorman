@@ -155,6 +155,22 @@ begin
     returning id into v_entry;
   perform pg_temp.ok('manager can add guests');
 
+  -- invite_emailed_at: written by the server only; managers read it, guests don't
+  execute 'reset role';
+  if has_column_privilege('authenticated', 'public.guestlist_entries', 'invite_emailed_at', 'insert, update, select')
+     or has_column_privilege('anon', 'public.guestlist_entries', 'invite_emailed_at', 'insert, update, select') then
+    raise exception 'FAIL: a client role can touch invite_emailed_at';
+  end if;
+  update public.guestlist_entries set invite_emailed_at = now() where id = v_entry;
+  perform pg_temp.impersonate(alice, 'alice@test.dev');
+  select invite_emailed_at into v_ts from public.guestlist_entries_view where id = v_entry;
+  if v_ts is null then raise exception 'FAIL: the host cannot see that an invite was emailed'; end if;
+  perform pg_temp.impersonate(bob, 'bob@test.dev');
+  select count(*) into v_count from public.guestlist_entries_view where id = v_entry and invite_emailed_at is null;
+  if v_count <> 1 then raise exception 'FAIL: a guest sees the invite email stamp, or lost their entry'; end if;
+  perform pg_temp.impersonate(alice, 'alice@test.dev');
+  perform pg_temp.ok('invite_emailed_at: server writes it, managers read it, guests get null');
+
   -- ---- dave the stranger ----
   perform pg_temp.impersonate(dave, 'dave@test.dev');
   select count(*) into v_count from public.events where host_id = alice;

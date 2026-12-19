@@ -466,11 +466,10 @@ export default function EventDetails() {
   const openHost = () => (event.host_is_business && event.business_id ? navigate(`/b/${event.business_id}`) : setShowHostModal(true));
   let bar = null;
   if (user && !canManage && !hostBlocked && !eventOver && status !== "denied") {
-    if (status === "approved" || status === "checked_in") {
-      bar = { title: status === "checked_in" ? "You're checked in ✓" : "You're going ✓", tone: "text-emerald-300",
+    if (status === "approved" || status === "checked_in" || status === "invited") {
+      // Invited guests have a working pass already; there is nothing to accept.
+      bar = { title: status === "checked_in" ? "You're checked in ✓" : status === "invited" ? "You're on the list ✓" : "You're going ✓", tone: "text-emerald-300",
         sub: eventTimeRange(event) ? `Doors ${time12(event.start_time)}` : "", action: { label: "View pass", to: `/pass/${id}`, light: true } };
-    } else if (status === "invited") {
-      bar = { title: "You're invited", tone: "text-sky-300", sub: "Accept to get your pass", action: { label: "Respond", onClick: scrollToJoin } };
     } else if (status === "requested") {
       bar = { title: "Request sent", tone: "text-amber-300", sub: "The host will review your request" };
     } else if (event.is_paid && onSaleFrom) {

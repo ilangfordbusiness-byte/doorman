@@ -203,6 +203,10 @@ the body carries `confirm: "send"`),
 `validatePromoCode`,
 `walletPass` (signed Apple Wallet `.pkpass` for the caller's own static-QR ticket;
 `_shared/pkpass.ts` does the zip, manifest and PKCS#7 signature),
+`sendGuestInvite` (emails guests a manager added their invite with a link to
+their pass; managers only, one email per entry through
+`guestlist_entries.invite_emailed_at`, sent as `bulk`, 1000 per host in 24
+hours; limits and words in `_shared/guestInvite.ts`),
 `manageTicketCatalog`, `deleteAccount`, door lists (`inviteDoorListMember`,
 owner-only: adds someone to a door list by email and emails them the link),
 and admin (`adminUsers`, `adminEvents`; `adminEvents` is also the only writer

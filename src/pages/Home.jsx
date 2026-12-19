@@ -109,7 +109,7 @@ export default function Home() {
   const c = notifs?.counts ?? {};
 
   const needs = [
-    { n: c.eventInvites, to: "/guest?tab=invites", icon: Mail, tone: "bg-emerald-500/15 text-emerald-300", one: "event invite", sub: "Accept to get your pass" },
+    { n: c.eventInvites, to: "/guest?tab=invites", icon: Mail, tone: "bg-emerald-500/15 text-emerald-300", one: "event invite", sub: "Your pass is ready" },
     { n: c.transfers, to: "/guest?tab=transfers", icon: ArrowLeftRight, tone: "bg-cyan-500/15 text-cyan-300", one: "ticket sent to you", many: "tickets sent to you", sub: "Accept the transfer" },
     { n: c.friendRequests, to: "/friends?tab=requests", icon: UserPlus, tone: "bg-pink-500/15 text-pink-300", one: "friend request", sub: "Say yes or no" },
     { n: c.coHost, to: "/profile", icon: Crown, tone: "bg-amber-500/15 text-amber-300", one: "co-host invite", sub: "Help run an event" },
