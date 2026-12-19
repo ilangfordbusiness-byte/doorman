@@ -3973,6 +3973,7 @@ begin
     perform pg_temp.ok('guestlist links: an approved guest has a normal ticket in their account');
 
     -- the limit, removed guests, off and closing time
+    perform pg_temp.impersonate(alice, 'alice@test.dev');
     update public.event_guestlist_links set max_people = 1 where id = v_l;
     perform pg_temp.impersonate(bob, 'bob@test.dev');
     if public.request_guestlist_spot(v_token, 'santa') ->> 'state' <> 'full' then
