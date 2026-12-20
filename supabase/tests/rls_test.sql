@@ -3972,6 +3972,29 @@ begin
     end if;
     perform pg_temp.ok('guestlist links: an approved guest has a normal ticket in their account');
 
+    -- details added after asking reach the host's list (20261227120000); what
+    -- is already there stays, and so does a row that came another way
+    execute 'reset role';
+    update public.guestlist_entries set guest_phone = null, guest_instagram = null where id = v_l2;
+    update public.profiles set phone = null, instagram = null where id = dave;
+    insert into public.guestlist_entries (event_id, guest_user_id, guest_email, status, source)
+      values (v_ev, dave, 'dave.other@test.dev', 'invited', 'manual');
+    perform pg_temp.impersonate(dave, 'dave@test.dev');
+    update public.profiles set phone = '+447700900456' where id = dave;
+    update public.profiles set instagram = '@dave.new' where id = dave;
+    update public.profiles set phone = '+447700900789', instagram = 'dave.later' where id = dave;
+    execute 'reset role';
+    if not exists (select 1 from public.guestlist_entries where id = v_l2 and status = 'approved'
+                    and guest_phone = '+447700900456' and guest_instagram = 'dave.new') then
+      raise exception 'FAIL: details added later did not fill the request once';
+    end if;
+    if exists (select 1 from public.guestlist_entries where event_id = v_ev and source = 'manual'
+                and (guest_phone is not null or guest_instagram is not null)) then
+      raise exception 'FAIL: details went to a row that is not from a guestlist link';
+    end if;
+    delete from public.guestlist_entries where event_id = v_ev and source = 'manual';
+    perform pg_temp.ok('guestlist links: a phone and Instagram added later reach the host, once');
+
     -- the limit, removed guests, off and closing time
     perform pg_temp.impersonate(alice, 'alice@test.dev');
     update public.event_guestlist_links set max_people = 1 where id = v_l;

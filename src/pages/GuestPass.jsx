@@ -1,8 +1,10 @@
 import { timeSuffix } from "@/lib/eventTime";
-import { useState, useEffect, useRef, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { api } from "@/api/data";
 import { isOwnEntry } from "@/lib/ownEntry";
+import { useAuth } from "@/lib/AuthContext";
+import { firstMissing } from "@/lib/profileSetup";
 import { canFetch, liveTick, prepareBatch } from "@/lib/liveQr";
 import { QRCodeSVG } from "qrcode.react";
 import { ArrowLeft, Shield, Send, ChevronLeft, ChevronRight, Clock as ClockIcon, ScanLine } from "lucide-react";
@@ -16,6 +18,8 @@ import { usePassBrightness } from "@/hooks/usePassBrightness";
 import { addPassToAppleWallet, canAddToAppleWallet, openAppleWalletPassLink, walletUsesPassBytes } from "@/lib/native";
 import AddToAppleWalletButton from "../components/AddToAppleWalletButton";
 import moment from "moment";
+
+const ProfileSetupFlow = lazy(() => import("@/components/ProfileSetupFlow"));
 
 // On by default now that walletPass has its Apple signing secrets in
 // production. Set VITE_APPLE_WALLET_ENABLED=false to hide the button.
@@ -31,6 +35,8 @@ export default function GuestPass() {
   const [entry, setEntry] = useState(null);
   const [qrData, setQrData] = useState("");
   const [loading, setLoading] = useState(true);
+  const { checkAppState } = /** @type {any} */ (useAuth());
+  const [detailsFor, setDetailsFor] = useState(null); // the profile that still needs a phone or Instagram
   const [locationTracking, setLocationTracking] = useState(false);
   const [autoCheckedOut, setAutoCheckedOut] = useState(false);
   const [showTransfer, setShowTransfer] = useState(false);
@@ -129,6 +135,15 @@ export default function GuestPass() {
       // Order: usable tickets (approved/invited) first, then the rest.
       const rank = (s) => (["approved", "invited"].includes(s) ? 0 : s === "checked_in" ? 1 : 2);
       allEntries.sort((a, b) => rank(a.status) - rank(b.status));
+
+      // A place asked for on the guestlist comes with the guest's details: the
+      // ones the normal sign-up needs come before the pass. This page is outside
+      // Layout, so its gate doesn't run here. Never for a ticket someone bought.
+      const top = allEntries[0];
+      if (top.source === "request" && !top.order_id && ["approved", "invited"].includes(top.status) && firstMissing(me, false)) {
+        setDetailsFor(me);
+        return;
+      }
 
       setEntries(allEntries);
       setEntryIndex(0);
@@ -351,6 +366,20 @@ export default function GuestPass() {
   }
 
   if (loading) return <LoadingSpinner fullScreen />;
+
+  if (detailsFor) {
+    const done = async () => {
+      await checkAppState();
+      setLoading(true);
+      setDetailsFor(null);
+      loadPass();
+    };
+    return (
+      <Suspense fallback={<LoadingSpinner fullScreen />}>
+        <ProfileSetupFlow me={detailsFor} photo={false} note="Final steps to get your ticket" onDone={done} />
+      </Suspense>
+    );
+  }
 
   if (!event || !entry) return (
     <div className="max-w-lg mx-auto px-4 pt-10 text-center">

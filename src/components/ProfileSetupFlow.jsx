@@ -12,10 +12,12 @@ import { ORDER, avatarPromptDue, firstMissing } from "@/lib/profileSetup";
 // PhoneSetupGate only for users with a step left, so everyone else never
 // downloads the phone library or the photo editor. `me` is the profile the
 // app already loaded at sign-in; rules live in lib/profileSetup.js.
+// The guestlist link uses it too: `photo={false}` leaves the picture for later,
+// `onDone` runs after the last step, `note` is a line above the title.
 
 
-export default function ProfileSetupFlow({ me, children }) {
-  const wantAvatar = avatarPromptDue(me);
+export default function ProfileSetupFlow({ me, children = null, photo = true, onDone = undefined, note = "" }) {
+  const wantAvatar = photo && avatarPromptDue(me);
   const nameParts = (me?.full_name || "").trim().split(/\s+/);
   const [step, setStep] = useState(() => firstMissing(me, wantAvatar));
   // The fields missing at first load, for the "Step x of y" counter.
@@ -40,7 +42,9 @@ export default function ProfileSetupFlow({ me, children }) {
     setSaving(true);
     try {
       const updated = await api.auth.updateMe(patch);
-      setStep(firstMissing(updated, includeAvatar));
+      const next = firstMissing(updated, includeAvatar);
+      if (!next) await onDone?.();
+      setStep(next);
     } finally {
       setSaving(false);
     }
@@ -70,6 +74,7 @@ export default function ProfileSetupFlow({ me, children }) {
     try {
       await api.auth.updateMe({ avatar_prompt_dismissed_at: new Date().toISOString() });
       setIncludeAvatar(false);
+      await onDone?.();
       setStep(null);
     } finally {
       setSaving(false);
@@ -99,6 +104,7 @@ export default function ProfileSetupFlow({ me, children }) {
           <div className={`w-12 h-12 rounded-2xl flex items-center justify-center mb-5 mx-auto ${iconWrap}`}>
             {icon}
           </div>
+          {note && <p role="status" className="text-sm font-semibold text-emerald-400 text-center mb-2">{note}</p>}
           {skip ? (
             <div className="flex items-center justify-center gap-2 mb-1">
               <h1 className="font-heading font-bold text-2xl text-center">{title}</h1>
