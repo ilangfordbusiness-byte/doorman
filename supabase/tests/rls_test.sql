@@ -3903,7 +3903,9 @@ begin
        or has_table_privilege('anon', 'public.guestlist_link_tries', 'select, insert, delete')
        or has_table_privilege('authenticated', 'public.guestlist_link_tries', 'select, insert, delete')
        or has_column_privilege('authenticated', 'public.guestlist_entries', 'guest_link_id', 'insert, update')
-       or has_column_privilege('authenticated', 'public.guestlist_entries', 'guest_instagram', 'insert, update') then
+       or has_column_privilege('authenticated', 'public.guestlist_entries', 'guest_instagram', 'insert, update')
+       or has_column_privilege('authenticated', 'public.guestlist_entries', 'details_emailed_at', 'select, insert, update')
+       or has_column_privilege('anon', 'public.guestlist_entries', 'details_emailed_at', 'select, insert, update') then
       raise exception 'FAIL: a client role has too much on guestlist links';
     end if;
     perform pg_temp.ok('guestlist links: managers only; the public answer says a password is needed, not what it is');
