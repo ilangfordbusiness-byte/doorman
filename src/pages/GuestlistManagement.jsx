@@ -1,9 +1,9 @@
-import { useState, useEffect, useRef } from "react";
+import { Fragment, useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { api } from "@/api/data";
 import {
   ArrowLeft, Search, UserPlus, Download, Check, X, Clock, RotateCcw, ChevronRight, User,
-  Ticket, Link2, Mail, Plus, Loader2, ListChecks,
+  Ticket, Link2, Mail, Plus, Loader2, ListChecks, ArrowUpDown,
 } from "lucide-react";
 import { eventZone, eventStartTs, eventEndTs } from "@/lib/eventTime";
 import { buildGuestlistCsv } from "@/lib/eventExport";
@@ -24,6 +24,7 @@ import { useProfiles } from "@/hooks/useProfiles";
 import PhoneInput from "@/components/PhoneInput";
 import { normalizePhone, formatPhoneDisplay } from "@/lib/phone";
 import FriendProfile from "../components/FriendProfile";
+import { activeSort, groupOf, hasTickets, SORT_LABELS, sortGuests, sortOptions, tierOf, tierOrder } from "@/lib/guestSort";
 import AddPeople from "@/components/guestlist/AddPeople";
 import GuestlistLinks from "@/components/guestlist/GuestlistLinks";
 
@@ -32,9 +33,13 @@ export default function GuestlistManagement() {
   const navigate = useNavigate();
   const { toast } = useToast();
   const [event, setEvent] = useState(null);
-  // List filter (chips) and, under Tickets, one tier.
+  // List filter (chips), then the Sort sheet: the order (null = the list's own
+  // default), one ticket tier, and only guests with a plus-one.
   const [filter, setFilter] = useState("all");
+  const [sortChoice, setSortChoice] = useState(null);
   const [tier, setTier] = useState(null);
+  const [onlyPlusOnes, setOnlyPlusOnes] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
   const [addTab, setAddTab] = useState("people");
   // Guests about to be emailed their invite, once the host confirms.
   const [emailTargets, setEmailTargets] = useState(null);
@@ -523,7 +528,7 @@ export default function GuestlistManagement() {
     ? guests.filter((g) => g.status === "invited" && !g.order_id && g.guest_email && !g.invite_emailed_at)
     : [];
   const capacity = event?.capacity || null;
-  const tierNames = [...new Set(ticketHolders.map((g) => g.tier_name).filter(Boolean))];
+  const tierNames = tierOrder(ticketHolders);
   const night = isEventNight(event) || inside.length > 0;
 
   if (loading) return <LoadingSpinner fullScreen />;
@@ -537,14 +542,21 @@ export default function GuestlistManagement() {
     { id: "other", label: "Waitlist & removed", n: others.length },
   ];
   const activeFilter = filters.some((f) => f.id === filter) ? filter : "all";
-  const byName = (a, b) => (a.guest_name || a.guest_email || "").localeCompare(b.guest_name || b.guest_email || "");
-  let list = {
-    all: expected, notin: notIn, in: inside, requests,
-    tickets: tier ? ticketHolders.filter((g) => g.tier_name === tier) : ticketHolders,
-    list: onList, other: others,
-  }[activeFilter].filter(matches);
-  if (activeFilter === "in") list = [...list].sort((a, b) => String(b.checked_in_at || "").localeCompare(String(a.checked_in_at || "")));
-  else if (activeFilter !== "requests") list = [...list].sort(byName); // requests stay newest first
+  const sorts = sortOptions(activeFilter, { tickets: ticketHolders.length > 0, checkedIn: inside.length > 0 });
+  const sort = activeSort(activeFilter, sortChoice, sorts);
+  // A search looks through the whole list, so a filter that was left on never
+  // hides someone who is standing at the door.
+  const activeTier = !q && hasTickets(activeFilter) && tierNames.includes(tier) ? tier : null;
+  const activePlusOnes = !q && onlyPlusOnes;
+  const inView = { all: expected, notin: notIn, in: inside, requests, tickets: ticketHolders, list: onList, other: others }[activeFilter];
+  const list = sortGuests(inView.filter((g) => matches(g)
+    && (!activeTier || tierOf(g) === activeTier) && (!activePlusOnes || g.plus_one)), sort, tierNames);
+  // What the host changed from the normal view, said under the chips.
+  const sortChanged = sort === sortChoice && sort !== activeSort(activeFilter, null, sorts);
+  const narrowed = !!(activeTier || activePlusOnes);
+  const showAgo = ["purchase", "newest", "oldest"].includes(sort);
+  const pickFilter = (change) => { change(); setSelected(new Set()); };
+  const resetSort = () => pickFilter(() => { setSortChoice(null); setTier(null); setOnlyPlusOnes(false); });
   // Someone who asked for a place and has since bought a ticket.
   const buyers = new Set(ticketHolders.map((g) => (g.guest_email || "").toLowerCase()).filter(Boolean));
   const withTicket = (g) => (g.status === "requested" && buyers.has((g.guest_email || "").toLowerCase()) ? { ...g, has_ticket: true } : g);
@@ -564,6 +576,7 @@ export default function GuestlistManagement() {
     busy: busyKeys.has(g.id),
     night,
     inAt: clock(g.checked_in_at),
+    showAgo,
     onOpen: setActionTarget,
     onToggle: toggleSel,
     onCheckIn: (x) => checkIn(x, x.status === "checked_in"),
@@ -675,15 +688,22 @@ export default function GuestlistManagement() {
 
       {/* Search + filters: stay at the top while the list scrolls. */}
       <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 px-4 pt-3 pb-2 bg-background/85 backdrop-blur-xl">
-        <div className="relative">
-          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search guests"
-            placeholder={night ? "Find a guest at the door…" : "Search by name, email or phone"}
-            className="pl-10 bg-secondary/60 border-border h-12 rounded-2xl text-base" />
+        <div className="flex gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+            <Input value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search guests"
+              placeholder={night ? "Find a guest…" : "Name, email or phone"}
+              className="pl-10 bg-secondary/60 border-border h-12 rounded-2xl text-base" />
+          </div>
+          <button type="button" onClick={() => setSortOpen(true)} aria-haspopup="dialog"
+            className={cn("shrink-0 h-12 px-4 rounded-2xl border text-sm font-semibold flex items-center gap-2 active:scale-95 transition-transform",
+              sortChanged || narrowed ? "bg-primary/20 border-primary text-primary" : "bg-secondary/60 border-border")}>
+            <ArrowUpDown className="w-4 h-4" /> Sort
+          </button>
         </div>
         <div className="flex gap-1.5 overflow-x-auto mt-2.5 -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {filters.map((f) => (
-            <button key={f.id} type="button" onClick={() => { setFilter(f.id); setTier(null); setSelected(new Set()); }}
+            <button key={f.id} type="button" onClick={() => pickFilter(() => setFilter(f.id))}
               aria-pressed={activeFilter === f.id}
               className={cn("shrink-0 h-8 px-3 rounded-full text-xs font-medium flex items-center gap-1.5 border transition-colors",
                 activeFilter === f.id ? "bg-foreground text-background border-foreground" : "border-border text-muted-foreground hover:text-foreground")}>
@@ -692,15 +712,13 @@ export default function GuestlistManagement() {
             </button>
           ))}
         </div>
-        {activeFilter === "tickets" && tierNames.length > 1 && (
-          <div className="flex gap-1.5 overflow-x-auto mt-2 -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {tierNames.map((t) => (
-              <button key={t} type="button" onClick={() => setTier(tier === t ? null : t)} aria-pressed={tier === t}
-                className={cn("shrink-0 h-7 px-2.5 rounded-full text-[11px] border",
-                  tier === t ? "bg-primary/20 border-primary text-primary" : "border-border/60 text-muted-foreground")}>
-                {t} · {ticketHolders.filter((g) => g.tier_name === t).length}
-              </button>
-            ))}
+        {(sortChanged || narrowed) && (
+          <div className="flex items-center gap-2 mt-2 text-xs">
+            <p className="flex-1 min-w-0 truncate text-muted-foreground" role="status">
+              {[sortChanged && SORT_LABELS[sort], activeTier && `${activeTier} only`, activePlusOnes && "Plus-ones only"].filter(Boolean).join(" · ")}
+              {narrowed && <span className="tabular-nums"> · {list.length} guest{list.length === 1 ? "" : "s"}</span>}
+            </p>
+            <button type="button" onClick={resetSort} className="shrink-0 h-7 px-2 -mr-2 font-semibold text-primary">Reset</button>
           </div>
         )}
       </div>
@@ -751,10 +769,22 @@ export default function GuestlistManagement() {
               <>No one matches “{search.trim()}”.{" "}
                 <button type="button" className="text-primary font-medium" onClick={() => { setNewGuest((p) => ({ ...p, name: search.trim() })); setAddTab("one"); setAddOpen(true); }}>Add them</button>
               </>
+            ) : narrowed ? (
+              <>No one here matches.{" "}<button type="button" className="text-primary font-medium" onClick={resetSort}>Show everyone</button></>
             ) : EMPTY[activeFilter]}
           </div>
         )}
-        {list.map((g) => <GuestRow key={g.id} {...rowProps(g)} />)}
+        {list.map((g, i) => (
+          <Fragment key={g.id}>
+            {sort === "tier" && (i === 0 || groupOf(list[i - 1]) !== groupOf(g)) && (
+              <h2 className={cn("flex items-center justify-between px-1 pb-0.5 text-xs font-semibold text-muted-foreground", i > 0 && "pt-4")}>
+                <span className="truncate text-foreground">{groupOf(g)}</span>
+                <span className="tabular-nums">{list.filter((x) => groupOf(x) === groupOf(g)).length}</span>
+              </h2>
+            )}
+            <GuestRow {...rowProps(g)} />
+          </Fragment>
+        ))}
       </div>
 
       {/* Bulk action bar (select mode) */}
@@ -793,6 +823,45 @@ export default function GuestlistManagement() {
               onPlusOne={() => runAction(() => openPlusOne(sheet))}
             />
           )}
+        </DrawerContent>
+      </Drawer>
+
+      {/* Sort and filter */}
+      <Drawer open={sortOpen} onOpenChange={setSortOpen}>
+        <DrawerContent className="bg-card border-border">
+          <div className="max-w-lg mx-auto w-full px-4 pb-6 pt-1 max-h-[80vh] overflow-y-auto">
+            <div className="flex items-center justify-between h-9">
+              <DrawerTitle className="font-heading font-bold text-lg">Sort by</DrawerTitle>
+              {(sortChanged || narrowed) && <button type="button" onClick={resetSort} className="text-sm font-semibold text-primary h-9 px-1">Reset</button>}
+            </div>
+            <div role="radiogroup" aria-label="Sort by" className="mt-2 rounded-2xl bg-secondary/40 border border-border/60 divide-y divide-border/60">
+              {sorts.map((o) => (
+                <button key={o} type="button" role="radio" aria-checked={sort === o}
+                  onClick={() => { setSortChoice(o); setSortOpen(false); }}
+                  className={cn("w-full h-12 px-4 flex items-center justify-between text-[15px] text-left", sort === o ? "font-semibold text-primary" : "")}>
+                  {SORT_LABELS[o]} {sort === o && <Check className="w-5 h-5" />}
+                </button>
+              ))}
+            </div>
+            {((hasTickets(activeFilter) && tierNames.length > 1) || inView.some((g) => g.plus_one)) && (
+              <>
+                <p className="font-heading font-bold text-lg mt-5">Show only</p>
+                <div className="flex flex-wrap gap-2 mt-2.5">
+                  {hasTickets(activeFilter) && tierNames.length > 1 && tierNames.map((t) => (
+                    <OnlyChip key={t} on={tier === t} label={t} n={inView.filter((g) => tierOf(g) === t).length}
+                      onClick={() => pickFilter(() => setTier(tier === t ? null : t))} />
+                  ))}
+                  {inView.some((g) => g.plus_one) && (
+                    <OnlyChip on={onlyPlusOnes} label="With a plus-one" n={inView.filter((g) => g.plus_one).length}
+                      onClick={() => pickFilter(() => setOnlyPlusOnes(!onlyPlusOnes))} />
+                  )}
+                </div>
+                <Button className="w-full h-12 rounded-xl mt-5" onClick={() => setSortOpen(false)}>
+                  Show {list.length} guest{list.length === 1 ? "" : "s"}
+                </Button>
+              </>
+            )}
+          </div>
         </DrawerContent>
       </Drawer>
 
@@ -1005,6 +1074,16 @@ function Arrivals({ guests }) {
   );
 }
 
+function OnlyChip({ on, label, n, onClick }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={on}
+      className={cn("h-10 px-4 rounded-full border text-sm font-medium flex items-center gap-2 max-w-full",
+        on ? "bg-primary/20 border-primary text-primary" : "border-border")}>
+      <span className="truncate">{label}</span> <span className="tabular-nums opacity-60">{n}</span>
+    </button>
+  );
+}
+
 function Stat({ n, label, amber = false, onClick = undefined }) {
   return (
     <button type="button" onClick={onClick} disabled={!onClick} className="rounded-xl bg-black/20 border border-white/5 px-2.5 py-2 text-left">
@@ -1037,7 +1116,7 @@ function guestLine(g) {
   return { Icon: Mail, text: "On the guestlist", cls: "text-sky-300" };
 }
 
-function GuestRow({ guest: g, picture, selectMode, selected, busy, night, inAt, onOpen, onToggle, onCheckIn, onApprove, onDecline }) {
+function GuestRow({ guest: g, picture, selectMode, selected, busy, night, inAt, showAgo, onOpen, onToggle, onCheckIn, onApprove, onDecline }) {
   const line = guestLine(g);
   const isIn = g.status === "checked_in";
   const canCheckIn = night && ["approved", "invited", "checked_in"].includes(g.status);
@@ -1061,6 +1140,7 @@ function GuestRow({ guest: g, picture, selectMode, selected, busy, night, inAt, 
           </p>
           <p className={cn("text-xs truncate flex items-center gap-1", line.cls)}>
             <line.Icon className="w-3 h-3 shrink-0" /> <span className="truncate">{line.text}</span>
+            {showAgo && g.status !== "requested" && g.created_date && <span className="shrink-0 text-muted-foreground">· {ago(g.created_date)} ago</span>}
           </p>
         </div>
       </button>
