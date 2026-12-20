@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Check, ChevronDown, Copy, Lock, Pencil, Plus, Share2 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Check, ChevronDown, Copy, Lock, Mail, Pencil, Plus, Share2 } from "lucide-react";
 import { api } from "@/api/data";
 import { cn } from "@/lib/utils";
 import { appBaseUrl } from "@/lib/appUrl";
@@ -110,7 +111,59 @@ export default function GuestlistLinks({ event, links, guests, onChange, onSeeRe
           );
         })}
       </div>
+      {guests.some((g) => g.guest_link_id) && <MissingDetails eventId={event.id} />}
       <button type="button" className="w-full h-12 mt-3 text-sm font-semibold text-muted-foreground flex items-center justify-center gap-1.5" onClick={() => setEditing("new")}><Plus className="w-4 h-4" /> Another link</button>
+    </div>
+  );
+}
+
+// Guests who asked before the link wanted a phone number and Instagram. The
+// server counts them and picks who is emailed (remindGuestDetails); if it
+// can't answer, nothing shows.
+function MissingDetails({ eventId }) {
+  const { toast } = useToast();
+  const [asking, setAsking] = useState(false);
+  const [sending, setSending] = useState(false);
+  const { data, refetch } = useQuery({
+    queryKey: ["missingGuestDetails", eventId],
+    queryFn: async () => (await api.functions.invoke("remindGuestDetails", { event_id: eventId, count_only: true })).data,
+    retry: false,
+  });
+  if (!data?.missing) return null;
+  const { missing, due } = data;
+  const people = (n) => `${n} ${n === 1 ? "person" : "people"}`;
+
+  async function send() {
+    if (sending) return;
+    setSending(true);
+    try {
+      const { data: r } = await api.functions.invoke("remindGuestDetails", { event_id: eventId });
+      const missed = (r.skipped || 0) + (r.failed || 0);
+      toast(r.reason ? { title: r.reason } : { title: `${people(r.sent)} emailed`, description: missed ? `${missed} not sent.` : undefined });
+      await refetch();
+    } catch (e) {
+      toast({ title: "Couldn't send the emails", description: e?.message, variant: "destructive" });
+    }
+    setSending(false);
+    setAsking(false);
+  }
+
+  return (
+    <div className="mt-3 rounded-3xl border border-border bg-secondary/40 p-4">
+      <p className="text-sm font-semibold">{people(missing)} {missing === 1 ? "hasn't" : "haven't"} added their phone or Instagram</p>
+      {!due ? (
+        <p className="text-[13px] text-muted-foreground mt-1">Emailed in the last day.</p>
+      ) : asking ? (
+        <>
+          <p className="text-[13px] text-muted-foreground mt-1">This emails {people(due)} now, asking them to finish their account.</p>
+          <div className="grid grid-cols-2 gap-2 mt-3">
+            <Button variant="secondary" className="h-12 rounded-2xl font-semibold" disabled={sending} onClick={() => setAsking(false)}>Cancel</Button>
+            <Button className="h-12 rounded-2xl font-semibold" disabled={sending} onClick={send}>{sending ? "Sending…" : `Send ${due}`}</Button>
+          </div>
+        </>
+      ) : (
+        <Button variant="secondary" className="w-full h-12 rounded-2xl gap-2 font-semibold mt-3" onClick={() => setAsking(true)}><Mail className="w-4 h-4" /> Email a reminder</Button>
+      )}
     </div>
   );
 }

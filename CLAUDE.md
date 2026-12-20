@@ -211,6 +211,10 @@ the body carries `confirm: "send"`),
 their pass; managers only, one email per entry through
 `guestlist_entries.invite_emailed_at`, sent as `bulk`, 1000 per host in 24
 hours; limits and words in `_shared/guestInvite.ts`),
+`remindGuestDetails` (the "Email a reminder" button in the guestlist link sheet:
+emails link guests whose account has no phone or Instagram, at most once a day
+for one event through `guestlist_entries.details_emailed_at`; managers only, the
+server picks the people; words in `_shared/detailsReminder.ts`),
 `manageTicketCatalog`, `deleteAccount`, door lists (`inviteDoorListMember`,
 owner-only: adds someone to a door list by email and emails them the link),
 and admin (`adminUsers`, `adminEvents`; `adminEvents` is also the only writer
