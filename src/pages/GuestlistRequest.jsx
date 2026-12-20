@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Check, Clock, Loader2, Lock, Mail } from "lucide-react";
+import { ArrowRight, Check, ChevronLeft, Clock, Loader2, Lock, Mail } from "lucide-react";
 import { api } from "@/api/data";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/lib/AuthContext";
@@ -9,17 +9,26 @@ import { isNative } from "@/lib/native";
 import { APP_STORE_URL } from "@/lib/appStore";
 import { isIOS } from "@/lib/calendar";
 import { coverStyleFor } from "@/lib/eventCover";
+import { avatarPromptDue, firstMissing } from "@/lib/profileSetup";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import Avatar from "@/components/Avatar";
 import FloatField from "@/components/FloatField";
 import GoogleIcon from "@/components/GoogleIcon";
+import InstagramField from "@/components/InstagramField";
 import LoadingSpinner from "@/components/LoadingSpinner";
+
+// Loaded when needed: both bring the phone library.
+const PhoneInput = lazy(() => import("@/components/PhoneInput"));
+const ProfileSetupFlow = lazy(() => import("@/components/ProfileSetupFlow"));
 
 // A guestlist link (/g/:token), one screen: the password, then an account (make
 // one or sign in, right here), then the request goes to the host by itself.
-// Already signed in, it is the password and one tap. The answer shows on this
+// A new account gives the same details as the normal sign-up (Login): name,
+// email and password, then phone and Instagram, then a picture they can skip.
+// Already signed in, it is the password and one tap; an account with details
+// missing (Google gives no phone or Instagram) adds them before the request. The answer shows on this
 // same link. The server decides every answer (migration 20261225120000).
 const STOPPED = {
   off: ["This link is turned off", "Ask the host for a new one."],
@@ -59,13 +68,15 @@ const inputClass = "!bg-white/[0.07] !border-white/10";
 
 export default function GuestlistRequest() {
   const { token } = useParams();
-  const { isAuthenticated, user } = /** @type {any} */ (useAuth());
+  const { isAuthenticated, user, checkAppState } = /** @type {any} */ (useAuth());
   const askKey = `guestlist_ask_${token}`;
   const [saved] = useState(() => readAsk(askKey));
   const [password, setPassword] = useState(saved?.password || "");
   const [unlocked, setUnlocked] = useState(!!saved);
   const [mode, setMode] = useState("new"); // "new" account | "signin" | "check-email" | "reset-sent"
-  const [form, setForm] = useState({ name: "", email: "", secret: "", instagram: "" });
+  const [form, setForm] = useState({ first: "", last: "", email: "", secret: "", phone: "", instagram: "" });
+  const [part, setPart] = useState(1); // of a new account: 1 name, email, password; 2 phone, Instagram
+  const [justSent, setJustSent] = useState(false);
   const [plusOne, setPlusOne] = useState(!!saved?.plusOne);
   const [plusOneName, setPlusOneName] = useState(saved?.plusOneName || "");
   const [stopped, setStopped] = useState("");
@@ -82,7 +93,7 @@ export default function GuestlistRequest() {
   });
 
   // Back from making an account or signing in: send what they asked for.
-  const ready = isAuthenticated && !!user?.full_name?.trim() && !!link;
+  const ready = isAuthenticated && !firstMissing(user, false) && !!link;
   useEffect(() => {
     if (!ready || autoSent.current || !readAsk(askKey)?.send) return;
     autoSent.current = true;
@@ -102,8 +113,9 @@ export default function GuestlistRequest() {
   );
 
   const ev = link.event;
-  const set = (k) => (e) => { setForm((f) => ({ ...f, [k]: e.target.value })); setError(""); };
-  const go = (m) => { setMode(m); setError(""); setNotice(""); };
+  const put = (k) => (v) => { setForm((f) => ({ ...f, [k]: v })); setError(""); };
+  const set = (k) => (e) => put(k)(e.target.value);
+  const go = (m) => { setMode(m); setPart(1); setError(""); setNotice(""); };
 
   async function attempt(fn) {
     if (busy) return;
@@ -132,7 +144,7 @@ export default function GuestlistRequest() {
   function send() {
     return attempt(async () => {
       const { state } = await api.guestlistLinks.request(token, { password, plus_one: plusOne, plus_one_name: plusOneName });
-      if (state === "sent" || state === "already") await refetch();
+      if (state === "sent" || state === "already") { await refetch(); setJustSent(true); }
       else if (PASSWORD_ERRORS[state]) {
         setPassword("");
         setUnlocked(false);
@@ -142,33 +154,27 @@ export default function GuestlistRequest() {
     });
   }
 
-  // Signed in already: one tap. An account with no name adds it here first.
-  const request = (e) => {
-    e.preventDefault();
-    if (user?.full_name?.trim()) { send(); return; }
-    const name = form.name.trim();
-    if (!name) { setError("Add your name."); return; }
-    attempt(() => api.auth.updateMe({ full_name: name })).then(send);
-  };
-
   const keepAsk = () => writeAsk(askKey, { password, plusOne, plusOneName, send: true });
 
   const join = (e) => {
     e.preventDefault();
     const email = form.email.trim();
-    if (mode === "new" && form.name.trim().split(/\s+/).length < 2) { setError("Add your first and last name."); return; }
+    if (mode === "new" && (!form.first.trim() || !form.last.trim())) { setError("Add your first and last name."); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { setError("Check your email address."); return; }
     if (form.secret.length < (mode === "new" ? 6 : 1)) { setError(mode === "new" ? "Use at least 6 characters for your DoorMan password." : "Enter your DoorMan password."); return; }
+    if (mode === "new" && part === 1) { setPart(2); setError(""); return; }
+    if (mode === "new" && !form.phone.trim()) { setError("Add your phone number."); return; }
+    if (mode === "new" && !form.instagram.trim()) { setError("Add your Instagram handle."); return; }
     attempt(async () => {
       keepAsk();
       if (mode === "signin") { await api.auth.signInWithPassword(email, form.secret); return; }
       try {
-        const { needsConfirmation } = await api.auth.signUp(email, form.secret, form.name.trim().replace(/\s+/g, " "),
-          { instagram: form.instagram.trim().replace(/^@/, "") });
+        const { needsConfirmation } = await api.auth.signUp(email, form.secret, `${form.first.trim()} ${form.last.trim()}`,
+          { phone: form.phone, instagram: form.instagram.trim().replace(/^@/, "") });
         if (needsConfirmation) setMode("check-email");
       } catch (err) {
         if (!/already (exists|registered)/i.test(err?.message || "")) throw err;
-        setMode("signin");
+        go("signin");
         setForm((f) => ({ ...f, secret: "" }));
         setNotice("You already have an account. Sign in to request.");
       }
@@ -193,6 +199,19 @@ export default function GuestlistRequest() {
   const step = GOING.includes(mine) ? "going" : WAITING.includes(mine) ? "sent" : stop ? "stopped"
     : link.needs_password && !unlocked ? "password" : isAuthenticated ? "ask" : mode === "check-email" || mode === "reset-sent" ? mode : "join";
   const small = step === "join";
+
+  // The app's own sign-up screens, for what is still missing. They come before
+  // the request; the picture, which is optional, comes after it is sent. Guests
+  // who asked before these were required add them when they open the link again.
+  const details = ["ask", "sent", "going"].includes(step) && !!firstMissing(user, false);
+  const note = !details ? "Your request has been sent" : step === "going" ? "Final steps to get your ticket" : step === "sent" ? "Final steps for your request" : "";
+  if (details || (step === "sent" && justSent && avatarPromptDue(user))) {
+    return (
+      <Suspense fallback={<LoadingSpinner fullScreen />}>
+        <ProfileSetupFlow key={details ? "details" : "photo"} me={user} photo={!details} note={note} onDone={checkAppState} />
+      </Suspense>
+    );
+  }
 
   const poster = cover ? <img src={cover} alt="" className="w-full h-auto" /> : <div className="w-full aspect-square" style={coverStyle} />;
   const plusOneRow = ev.plus_one_allowed && (
@@ -252,13 +271,21 @@ export default function GuestlistRequest() {
 
             {step === "join" && (
               <>
-                <div className="grid grid-cols-2 p-1 rounded-2xl bg-white/[0.07] mb-4" role="tablist">
+                {part === 2 ? (
+                  <div className="flex items-center gap-3 mb-4">
+                    <button type="button" aria-label="Back" onClick={() => { setPart(1); setError(""); }} className="w-10 h-10 shrink-0 rounded-xl bg-white/[0.07] border border-white/10 grid place-items-center"><ChevronLeft className="w-[18px] h-[18px]" strokeWidth={2.4} /></button>
+                    <div>
+                      <h2 className="font-heading font-bold text-lg leading-tight">Let your friends find you</h2>
+                      <p className="text-xs text-white/60">Last step</p>
+                    </div>
+                  </div>
+                ) : <div className="grid grid-cols-2 p-1 rounded-2xl bg-white/[0.07] mb-4" role="tablist">
                   {[["new", "I'm new"], ["signin", "I have an account"]].map(([m, label]) => (
                     <button key={m} type="button" role="tab" aria-selected={mode === m} onClick={() => go(m)}
                       className={cn("h-10 rounded-xl text-sm font-semibold transition-colors", mode === m ? "bg-white text-black" : "text-white/70")}>{label}</button>
                   ))}
-                </div>
-                {!IN_APP_BROWSER && (
+                </div>}
+                {!IN_APP_BROWSER && part === 1 && (
                   <>
                     <button type="button" disabled={busy} onClick={withGoogle} className="w-full h-12 rounded-2xl bg-white/[0.07] border border-white/10 font-semibold text-[15px] flex items-center justify-center gap-2.5 disabled:opacity-60">
                       <GoogleIcon /> Continue with Google
@@ -267,14 +294,30 @@ export default function GuestlistRequest() {
                   </>
                 )}
                 <form onSubmit={join} noValidate>
-                  {mode === "new" && <FloatField id="gl-name" label="Full name" maxLength={80} autoComplete="name" autoCapitalize="words" className={fieldClass} inputClassName={inputClass} value={form.name} onChange={set("name")} />}
-                  <FloatField id="gl-email" label="Email" type="email" inputMode="email" name="email" autoComplete="username" autoCapitalize="none" className={fieldClass} inputClassName={inputClass} value={form.email} onChange={set("email")} />
-                  <FloatField id="gl-secret" label={mode === "new" ? "Choose a DoorMan password" : "DoorMan password"} type="password" name="password" autoComplete={mode === "new" ? "new-password" : "current-password"} className={fieldClass} inputClassName={inputClass} value={form.secret} onChange={set("secret")} />
-                  {mode === "new" && <FloatField id="gl-instagram" label="Instagram (optional)" maxLength={31} autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false} className={fieldClass} inputClassName={inputClass} value={form.instagram} onChange={set("instagram")} />}
-                  {plusOneRow}
+                  {part === 1 ? (
+                    <>
+                      {mode === "new" && (
+                        <div className="flex gap-2.5 mb-2.5">
+                          <FloatField id="gl-first" label="First name" maxLength={40} autoComplete="given-name" autoCapitalize="words" className="flex-1 min-w-0" inputClassName={inputClass} value={form.first} onChange={set("first")} />
+                          <FloatField id="gl-last" label="Last name" maxLength={40} autoComplete="family-name" autoCapitalize="words" className="flex-1 min-w-0" inputClassName={inputClass} value={form.last} onChange={set("last")} />
+                        </div>
+                      )}
+                      <FloatField id="gl-email" label="Email" type="email" inputMode="email" name="email" autoComplete="username" autoCapitalize="none" className={fieldClass} inputClassName={inputClass} value={form.email} onChange={set("email")} />
+                      <FloatField id="gl-secret" label={mode === "new" ? "Choose a DoorMan password" : "DoorMan password"} type="password" name="password" autoComplete={mode === "new" ? "new-password" : "current-password"} className={fieldClass} inputClassName={inputClass} value={form.secret} onChange={set("secret")} />
+                    </>
+                  ) : (
+                    <>
+                      <Suspense fallback={<div className="h-14 mb-2.5 rounded-2xl bg-white/[0.07]" />}>
+                        <PhoneInput value={form.phone} onChange={put("phone")} className="h-14 mb-2.5 rounded-2xl bg-white/[0.07] border-white/10" />
+                      </Suspense>
+                      <InstagramField id="gl-instagram" maxLength={31} className={fieldClass} inputClassName={inputClass} value={form.instagram} onChange={put("instagram")} />
+                      <p className="flex gap-2 items-start text-[12px] leading-snug text-white/60 px-1"><Lock className="w-3.5 h-3.5 shrink-0 mt-px" /> Your phone number is only for hosts of events you join. We never post anything for you.</p>
+                    </>
+                  )}
+                  {(mode === "signin" || part === 2) && plusOneRow}
                   {notice && <p role="status" className="text-sm text-amber-200 text-center mt-3">{notice}</p>}
                   <Problem text={error} />
-                  <Go busy={busy}>{mode === "new" ? "Create account & request" : "Sign in & request"}</Go>
+                  <Go busy={busy}>{mode === "signin" ? "Sign in & request" : part === 1 ? "Continue" : "Create account & request"}</Go>
                 </form>
                 {mode === "signin" ? (
                   <button type="button" disabled={busy} onClick={forgot} className="block mx-auto mt-3.5 text-[13px] text-white/60 underline underline-offset-4">Forgot your password?</button>
@@ -287,7 +330,7 @@ export default function GuestlistRequest() {
             )}
 
             {step === "ask" && (
-              <form onSubmit={request} noValidate>
+              <form onSubmit={(e) => { e.preventDefault(); send(); }} noValidate>
                 <div className="flex items-center gap-3">
                   <Avatar src={user?.profile_picture} name={user?.full_name || user?.email} size="w-12 h-12" textClass="text-base" />
                   <div className="min-w-0">
@@ -295,7 +338,6 @@ export default function GuestlistRequest() {
                     <p className="text-xs text-white/60 truncate">{user?.email}</p>
                   </div>
                 </div>
-                {!user?.full_name?.trim() && <FloatField id="gl-name" label="Full name" maxLength={80} autoComplete="name" className="mt-4" inputClassName={inputClass} value={form.name} onChange={set("name")} />}
                 {plusOneRow}
                 <Problem text={error} />
                 <Go busy={busy}>Request guestlist</Go>

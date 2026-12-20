@@ -6,6 +6,7 @@ import { peekLoginNextPath, takeLoginNextPath } from "@/lib/loginNext";
 import { ChevronLeft, Lock, Mail, ScanLine, Send, Users } from "lucide-react";
 import PhoneInput from "@/components/PhoneInput";
 import FloatField from "@/components/FloatField";
+import InstagramField from "@/components/InstagramField";
 import GoogleIcon from "@/components/GoogleIcon";
 
 // Where to land after signing in, as a full in-app URL (see lib/loginNext).
@@ -477,12 +478,7 @@ export default function Login() {
                     Last step. Friends find you by your @instagram, so they can see you&apos;re going and send you tickets.
                   </p>
                   <PhoneInput value={phone} onChange={setPhone} className="h-14 mb-3 rounded-2xl bg-secondary border-[hsl(240_10%_16%)]" />
-                  <FloatField id="signup-instagram" label="Instagram handle" className="mb-3"
-                    inputClassName="pl-[30px]" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
-                    value={instagram} onChange={(e) => setInstagram(e.target.value.replace(/^@/, ""))} required>
-                    {/* The @ shows with the text, once the label has moved up. */}
-                    <span aria-hidden="true" className={`absolute left-[15px] top-[23px] text-[16px] leading-[26px] ${MUTED} pointer-events-none opacity-0 transition-opacity peer-focus:opacity-100 peer-[:not(:placeholder-shown)]:opacity-100`}>@</span>
-                  </FloatField>
+                  <InstagramField id="signup-instagram" className="mb-3" value={instagram} onChange={setInstagram} />
                   <div className={`flex gap-2.5 items-start text-[13px] leading-[1.4] ${MUTED} px-3.5 py-3 rounded-[14px] bg-[hsl(270_90%_65%/0.08)] border border-[hsl(270_90%_65%/0.18)] mt-1 mb-[18px]`}>
                     <Lock className="w-4 h-4 shrink-0 mt-px text-primary" strokeWidth={2.2} />
                     Your phone number is only for hosts of events you join. We never post anything for you.

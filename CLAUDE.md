@@ -252,7 +252,15 @@ password (a word or digits, case ignored), name, limit and closing time. The
 guest page (`/g/<token>`): password, then make an account or sign in on the same
 page, then the request goes to the host by itself. What the guest wants to send
 waits in localStorage meanwhile, because Google, the confirmation email and the
-switch to the signed-in routes all leave the page. `request_guestlist_spot`
+switch to the signed-in routes all leave the page. A new account gives the same
+details as the normal sign-up (first and last name, email, password, phone and
+Instagram); an account with any of them missing, such as a new Google one, gets
+the `ProfileSetupFlow` screens before the request goes. The optional picture
+step comes after the request is sent. A guest who asked without them (before
+they were required) adds them to open the pass: `GuestPass` checks a place that
+came from a request (`source = 'request'`, no order), never a bought ticket. The
+trigger `on_profile_details_set` (migration `20261227120000`) then fills the gaps
+in the copy the host sees. `request_guestlist_spot`
 needs an account and uses its name, email and Instagram. A link never lets
 anyone in: the host approves, one by one or with "Approve all". No email is sent
 for these approvals: the same link shows the answer and opens the pass.
