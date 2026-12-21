@@ -211,11 +211,6 @@ the body carries `confirm: "send"`),
 their pass; managers only, one email per entry through
 `guestlist_entries.invite_emailed_at`, sent as `bulk`, 1000 per host in 24
 hours; limits and words in `_shared/guestInvite.ts`),
-`emailGuestTickets` (the "Email their tickets" button in the guestlist link
-sheet: emails approved guests with no order their ticket, with the QR code
-inside the email as an inline image, never a remote one, and the Apple Wallet
-link; once per entry through `guestlist_entries.invite_emailed_at`, the
-sendGuestInvite column; managers only, the server picks the people, 25 per call),
 `remindGuestDetails` (the "Email a reminder" button in the guestlist link sheet:
 emails link guests whose account has no phone or Instagram, at most once a day
 for one event through `guestlist_entries.details_emailed_at`; managers only, the
@@ -271,8 +266,9 @@ came from a request (`source = 'request'`, no order), never a bought ticket. The
 trigger `on_profile_details_set` (migration `20261227120000`) then fills the gaps
 in the copy the host sees. `request_guestlist_spot`
 needs an account and uses its name, email and Instagram. A link never lets
-anyone in: the host approves, one by one or with "Approve all". No email is sent
-for these approvals: the same link shows the answer and opens the pass.
+anyone in: the host approves, one by one or with "Approve all". Each approved
+guest gets their ticket by email (see "Approval push" below), and the same link
+shows the answer and opens the pass.
 `get_guestlist_link` says whether a password is needed, never what it is. Limits,
 in SQL (`guestlist_link_tries`): 10 wrong passwords per caller in 15 minutes, 200
 per link in an hour.
@@ -353,7 +349,14 @@ is one call per 100 guests. `guestlist_approval_pushes` (service-role only) has
 one row per entry for its whole life, so approving again sends nothing, and
 `take_guest_approval_push` gives a batch out one time, to the guests who are
 still approved. Not sent for a night that is over (from noon of the next day).
-Guests a manager adds (`invited`) get the invite email, not this push.
+The same call emails those guests their ticket (`_shared/guestTicketEmail.ts`:
+QR code inside the email, Apple Wallet link, once per entry ever), after it
+answers (`EdgeRuntime.waitUntil`), because pg_net does not wait long. A live-QR
+event gets no ticket email. Removing a guest later sends nothing: the door
+checks the entry's status on every scan, so the emailed code, a screenshot and
+a Wallet pass stop working; approved again, the same code works and no second
+email goes. Guests a manager adds (`invited`) get the invite email, not this
+push.
 
 Tier release rules (migration `20261222120000`): a host decides when each
 tier goes on sale and what happens then, in the tier sheet of the edit page.

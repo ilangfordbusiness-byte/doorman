@@ -111,7 +111,6 @@ export default function GuestlistLinks({ event, links, guests, onChange, onSeeRe
           );
         })}
       </div>
-      {guests.some((g) => g.guest_link_id) && <GuestTickets eventId={event.id} />}
       {guests.some((g) => g.guest_link_id) && <MissingDetails eventId={event.id} />}
       <button type="button" className="w-full h-12 mt-3 text-sm font-semibold text-muted-foreground flex items-center justify-center gap-1.5" onClick={() => setEditing("new")}><Plus className="w-4 h-4" /> Another link</button>
     </div>
@@ -164,65 +163,6 @@ function MissingDetails({ eventId }) {
         </>
       ) : (
         <Button variant="secondary" className="w-full h-12 rounded-2xl gap-2 font-semibold mt-3" onClick={() => setAsking(true)}><Mail className="w-4 h-4" /> Email a reminder</Button>
-      )}
-    </div>
-  );
-}
-
-// Approved guests get no email when they are approved from a link. This emails
-// them their ticket (QR code, details, Apple Wallet). The server counts them
-// and picks who is emailed (emailGuestTickets), at most 25 a call, so this
-// calls again until none are left. If it can't answer, nothing shows.
-function GuestTickets({ eventId }) {
-  const { toast } = useToast();
-  const [asking, setAsking] = useState(false);
-  const [sending, setSending] = useState(null); // emails sent so far, while sending
-  const { data, refetch } = useQuery({
-    queryKey: ["guestTicketEmails", eventId],
-    queryFn: async () => (await api.functions.invoke("emailGuestTickets", { event_id: eventId, count_only: true })).data,
-    retry: false,
-  });
-  if (!data?.approved) return null;
-  const { due } = data;
-  const tickets = (n) => `${n} ${n === 1 ? "ticket" : "tickets"}`;
-
-  async function send() {
-    if (sending !== null) return;
-    let sent = 0;
-    let failed = 0;
-    let reason = "";
-    setSending(0);
-    try {
-      for (;;) {
-        const { data: r } = await api.functions.invoke("emailGuestTickets", { event_id: eventId });
-        sent += r.sent || 0;
-        failed = r.failed || 0;
-        reason = r.reason || "";
-        setSending(sent);
-        if (reason || !r.left || !r.sent) break;
-      }
-      toast(reason && !sent ? { title: reason } : { title: `Tickets emailed to ${sent} ${sent === 1 ? "person" : "people"}`, description: failed ? `${failed} couldn't be sent. Try again in a minute.` : undefined });
-    } catch (e) {
-      toast({ title: "Couldn't send the tickets", description: e?.message, variant: "destructive" });
-    }
-    await refetch();
-    setSending(null);
-    setAsking(false);
-  }
-
-  return (
-    <div className="mt-3 rounded-3xl border border-border bg-secondary/40 p-4">
-      <p className="text-sm font-semibold">{due ? `${tickets(due)} not emailed yet` : "Everyone approved has their ticket by email"}</p>
-      {!due ? null : asking ? (
-        <>
-          <p className="text-[13px] text-muted-foreground mt-1">Each approved guest gets their QR code, the event details and an Apple Wallet link.</p>
-          <div className="grid grid-cols-2 gap-2 mt-3">
-            <Button variant="secondary" className="h-12 rounded-2xl font-semibold" disabled={sending !== null} onClick={() => setAsking(false)}>Cancel</Button>
-            <Button className="h-12 rounded-2xl font-semibold" disabled={sending !== null} onClick={send}>{sending !== null ? `Sending… ${sending}` : `Send ${due}`}</Button>
-          </div>
-        </>
-      ) : (
-        <Button variant="secondary" className="w-full h-12 rounded-2xl gap-2 font-semibold mt-3" onClick={() => setAsking(true)}><Mail className="w-4 h-4" /> Email their tickets</Button>
       )}
     </div>
   );
