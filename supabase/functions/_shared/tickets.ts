@@ -202,8 +202,14 @@ export async function entryTicketType(svc: SupabaseClient, entryId: string): Pro
   return tier?.name ? { name: tier.name, description: tier.description ?? null } : null;
 }
 
-// deno-lint-ignore no-explicit-any
-export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?: string | null): string {
+// `qrSrc` sets each QR image's src; by default the hosted image above. Pass
+// one that returns "cid:..." to put the code inside the email instead.
+export function buildTicketEmailHtml(
+  // deno-lint-ignore no-explicit-any
+  entryOrEntries: any, event: any, tierName?: string | null,
+  // deno-lint-ignore no-explicit-any
+  qrSrc: (entry: any, i: number) => string = buildQrImageUrl,
+): string {
   const entries = Array.isArray(entryOrEntries) ? entryOrEntries : [entryOrEntries];
   const passLink = `${appOrigin()}/pass/${event.id}`;
   const dateStr = formatEventDateLong(event.date);
@@ -232,7 +238,7 @@ export function buildTicketEmailHtml(entryOrEntries: any, event: any, tierName?:
     : entries.map((entry: any, i: number) => `
     <div style="background:#15151f;border:1px solid #2a2a3a;border-radius:16px;padding:24px;text-align:center;${i > 0 ? 'margin-top:16px;' : ''}">
       ${entries.length > 1 ? `<p style="margin:0 0 12px;font-size:11px;letter-spacing:0.15em;text-transform:uppercase;color:#7a7a9a;">Ticket ${i + 1} of ${entries.length}</p>` : ''}
-      <img src="${buildQrImageUrl(entry)}" alt="QR ticket ${i + 1}" width="240" height="240" style="display:block;margin:0 auto 16px;border-radius:12px;background:#ffffff;padding:8px;" />
+      <img src="${qrSrc(entry, i)}" alt="QR ticket ${i + 1}" width="240" height="240" style="display:block;margin:0 auto 16px;border-radius:12px;background:#ffffff;padding:8px;" />
       <p style="margin:0 0 6px;font-size:13px;color:#7a7a9a;">Show this code at the door</p>
       <p style="margin:0;font-size:11px;color:#5a5a7a;">Single-use · valid until first scan</p>
     </div>`).join('');

@@ -24,9 +24,14 @@ import { gmailDarkMode } from './gmailDark.ts';
 // opted-out addresses. Transactional mail (tickets bought, transfers sent to
 // you) is not bulk and always goes out — it is the receipt for something the
 // recipient did or was given, and the footer says so.
+// `attachments` with a content_id are inline images (<img src="cid:...">): a
+// picture inside the email rather than one loaded from another website.
+export type EmailAttachment = { filename: string; content: string; content_id?: string };
+
 export async function sendEmail(
-  { to, subject, html, text, bulk = false }: {
+  { to, subject, html, text, bulk = false, attachments }: {
     to: string; subject: string; html: string; text?: string; bulk?: boolean;
+    attachments?: EmailAttachment[];
   },
 ): Promise<{ sent: boolean; error?: string; skipped?: boolean }> {
   const key = Deno.env.get('RESEND_API_KEY');
@@ -46,7 +51,10 @@ export async function sendEmail(
       console.log(`[email noop — RESEND_API_KEY unset] to=${to} subject=${subject}`);
       return { sent: false, error: 'RESEND_API_KEY not set' };
     }
-    const body = JSON.stringify(await resendPayload(from, { to, subject, html, text }, bulk));
+    const body = JSON.stringify({
+      ...await resendPayload(from, { to, subject, html, text }, bulk),
+      ...(attachments?.length ? { attachments } : {}),
+    });
     const idempotencyKey = crypto.randomUUID();
     let lastError = 'send failed';
     for (let attempt = 0; attempt < SINGLE_SEND_ATTEMPTS; attempt++) {
