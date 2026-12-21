@@ -211,6 +211,11 @@ the body carries `confirm: "send"`),
 their pass; managers only, one email per entry through
 `guestlist_entries.invite_emailed_at`, sent as `bulk`, 1000 per host in 24
 hours; limits and words in `_shared/guestInvite.ts`),
+`emailGuestTickets` (the "Email their tickets" button in the guestlist link
+sheet: emails approved guests with no order their ticket, with the QR code
+inside the email as an inline image, never a remote one, and the Apple Wallet
+link; once per entry through `guestlist_entries.invite_emailed_at`, the
+sendGuestInvite column; managers only, the server picks the people, 25 per call),
 `remindGuestDetails` (the "Email a reminder" button in the guestlist link sheet:
 emails link guests whose account has no phone or Instagram, at most once a day
 for one event through `guestlist_entries.details_emailed_at`; managers only, the
