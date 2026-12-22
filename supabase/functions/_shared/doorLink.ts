@@ -79,13 +79,13 @@ export async function resolveDoorLink(svc: SupabaseClient, raw: unknown): Promis
   const bad = unknownDoorLink();
   const token = parseDoorToken(raw);
   if (!token) return bad;
-  const { data: link, error: linkErr } = await svc.from('event_door_links')
-    .select('id, event_id, label, revoked_at, last_used_at').eq('token', token).maybeSingle();
+  // The link and its event in one read.
+  const { data: row, error: linkErr } = await svc.from('event_door_links')
+    .select('id, event_id, label, revoked_at, last_used_at, link_event:event_id(id, title, date, start_time, end_time, timezone, status)')
+    .eq('token', token).maybeSingle();
   if (linkErr) throw new Error(`door link lookup failed: ${linkErr.message}`);
-  if (!link) return bad;
-  const { data: event, error: eventErr } = await svc.from('events')
-    .select('id, title, date, start_time, end_time, timezone, status').eq('id', link.event_id).maybeSingle();
-  if (eventErr) throw new Error(`door link event lookup failed: ${eventErr.message}`);
+  if (!row) return bad;
+  const { link_event: event, ...link } = row;
   const state = doorLinkState(link, event);
   return { state, error: state === 'ok' ? null : DOOR_LINK_ERRORS[state], link, event: event ?? null };
 }

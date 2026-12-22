@@ -29,6 +29,17 @@ Deno.serve(async (req) => {
   if (pre) return pre;
   try {
     const svc = serviceClient();
+    // The body is read first (no network): the entry read below can then go
+    // out at the same time as the caller checks. Nothing about the entry is
+    // answered until the caller is known, so a caller who is not allowed in
+    // learns nothing, not even whether a code is real.
+    // deno-lint-ignore no-explicit-any
+    const body: any = await req.json().catch(() => ({}));
+    const { qr_data, guestlist_entry_id, action } = body ?? {};
+    const parsed = guestlist_entry_id || !qr_data ? null : parseQrData(qr_data, LIVE_QR_VERSION);
+    const wantedId = guestlist_entry_id || (parsed && parsed.kind !== 'invalid' ? parsed.gid : null);
+    const entryRead = wantedId ? readEntry(svc, wantedId) : Promise.resolve(null);
+
     // `door` is set for a door scanner link, `user` for a signed-in caller:
     // never both. A header that is present but not a working link is refused
     // here and does not fall back to the session.
@@ -38,13 +49,21 @@ Deno.serve(async (req) => {
     let door: any = null;
     const linkToken = req.headers.get(DOOR_LINK_HEADER);
     if (linkToken !== null) {
-      // Link requests are counted (one SQL call); signed-in staff are not.
-      const gate = await doorRateGate(svc, req, linkToken);
+      // Link requests are counted (one SQL call); signed-in staff are not. The
+      // link is looked up at the same time, but the count decides first: over
+      // the limit, or a token that is not a link's, and the lookup is unused.
+      const [gate, looked] = await Promise.all([
+        doorRateGate(svc, req, linkToken),
+        resolveDoorLink(svc, linkToken).then((c) => ({ c }), (err) => ({ err })),
+      ]);
       if (gate === 'limited') {
         const limited = doorRateLimitedBody();
         return json(limited, 429, { 'Retry-After': String(limited.retry_after) });
       }
-      const check = gate === 'unknown' ? unknownDoorLink() : await resolveDoorLink(svc, linkToken);
+      // deno-lint-ignore no-explicit-any
+      const resolved = looked as any;
+      if (gate !== 'unknown' && resolved.err) throw resolved.err;
+      const check = gate === 'unknown' ? unknownDoorLink() : resolved.c;
       if (check.state !== 'ok') {
         return json({ valid: false, link_state: check.state, error: check.error }, doorLinkStatus(check.state));
       }
@@ -54,10 +73,12 @@ Deno.serve(async (req) => {
       if (!user) return json({ error: 'Unauthorized' }, 401);
     }
 
+    // A light call the scanner makes when it opens, so the first guest does
+    // not wait for this function to start. Answered once the caller is known.
+    if (action === 'ping') return json({ ok: true });
+
     // event_id is the event the scanner is open for. It stays optional: iOS 1.0
     // and 1.0.1 send only qr_data, and the door list sends only guestlist_entry_id.
-    const body = await req.json();
-    const { qr_data, guestlist_entry_id, action } = body;
     // A link is for one event: that event is the scanner's event, whatever the
     // request says, so the cross-check below always runs for a link.
     const event_id = door ? door.event_id : body.event_id;
@@ -76,19 +97,20 @@ Deno.serve(async (req) => {
     // Whether this scan carried a current rotating (live) code. Used below to
     // reject the old static code on events that opted into live passes.
     let liveCode = false;
+    // The entry, its event and its ticket came back in one read.
+    const read = await entryRead;
+    if (read?.thrown) throw read.thrown;
+    const e = read?.entry ?? null;
     if (guestlist_entry_id) {
-      const { data: e } = await svc.from('guestlist_entries').select('*').eq('id', guestlist_entry_id).maybeSingle();
       if (!e) return json({ valid: false, error: 'Guest not found' });
       entry = e;
       gid = e.id;
       eid = e.event_id;
     } else {
       if (!qr_data) return json({ valid: false, error: 'No QR data provided' });
-      const parsed = parseQrData(qr_data, LIVE_QR_VERSION);
-      if (parsed.kind === 'invalid') return json({ valid: false, error: parsed.error });
+      if (!parsed || parsed.kind === 'invalid') return json({ valid: false, error: parsed?.error ?? 'Invalid QR code' });
       gid = parsed.gid;
 
-      const { data: e } = await svc.from('guestlist_entries').select('*').eq('id', gid).maybeSingle();
       if (!e) return json({ valid: false, error: 'Guest not found' });
       if (parsed.kind === 'compact') {
         // The compact code has no event id: the entry gives the event.
@@ -131,11 +153,9 @@ Deno.serve(async (req) => {
       return json({ valid: false, error: 'This pass is for a different event' });
     }
 
-    // The event and the ticket the pass is for, read together.
-    const [{ data: event }, ticket] = await Promise.all([
-      svc.from('events').select('*').eq('id', eid).single(),
-      ticketOf(svc, entry.order_id),
-    ]);
+    // The event and the ticket the pass is for came with the entry.
+    const event = read?.event ?? null;
+    const ticket = read?.ticket ?? null;
 
     // A live-QR event rejects the static code: otherwise a guest could screenshot
     // their static pass and pass it on, which is exactly what live passes prevent.
@@ -181,7 +201,9 @@ Deno.serve(async (req) => {
     }
     if (!isStaff) return json({ valid: false, error: 'Not authorized for this event' }, 403);
 
-    if (door) await touchDoorLink(svc, door);
+    // "Last used" for the host's list of links: written after the answer goes
+    // back, so the door never waits for it (at most one write a minute).
+    if (door) afterAnswer(touchDoorLink(svc, door));
 
     // What the door sees about the pass, in every answer below that names the
     // guest. A link holder gets the ticket only (it is public on the event
@@ -315,19 +337,35 @@ Deno.serve(async (req) => {
   }
 });
 
-// The ticket a pass is for: the tier of the entry's paid order, or null for an
-// entry with no order (guest-list requests, invites, manual adds). A transferred
-// ticket keeps its order_id, so the new holder's pass shows the same ticket.
-// Never throws: the door must not fail because this extra read did.
+// The entry with its event and the ticket it is for, in one read. The ticket
+// is the tier of the entry's paid order, or null for an entry with no order
+// (guest-list requests, invites, manual adds); a transferred ticket keeps its
+// order_id. Embeds name their column (event_id, order_id, tier_id) because
+// guestlist_entries and ticket_orders are linked both ways. Never rejects: a
+// failure comes back as `thrown` and is raised once the caller is known.
 // deno-lint-ignore no-explicit-any
-async function ticketOf(svc: any, orderId: string | null): Promise<{ name: string; description: string | null } | null> {
-  if (!orderId) return null;
+async function readEntry(svc: any, id: string): Promise<{ entry: any; event: any; ticket: { name: string; description: string | null } | null; thrown?: unknown } | null> {
   try {
-    const { data: order } = await svc.from('ticket_orders').select('tier_id').eq('id', orderId).maybeSingle();
-    if (!order?.tier_id) return null;
-    const { data: tier } = await svc.from('ticket_tiers').select('name, description').eq('id', order.tier_id).maybeSingle();
-    return tier ? { name: tier.name, description: tier.description ?? null } : null;
-  } catch {
-    return null;
+    const { data, error } = await svc.from('guestlist_entries')
+      .select('*, entry_event:event_id(*), entry_order:order_id(order_tier:tier_id(name, description))')
+      .eq('id', id).maybeSingle();
+    if (error || !data) return { entry: null, event: null, ticket: null };
+    const { entry_event, entry_order, ...entry } = data;
+    const tier = entry_order?.order_tier ?? null;
+    return {
+      entry,
+      event: entry_event ?? null,
+      ticket: tier ? { name: tier.name, description: tier.description ?? null } : null,
+    };
+  } catch (thrown) {
+    return { entry: null, event: null, ticket: null, thrown };
   }
+}
+
+// Work that should finish but must not hold up the answer.
+function afterAnswer(work: Promise<unknown>): void {
+  const done = work.catch((e) => console.log('validateQR after-answer work failed:', e instanceof Error ? e.message : String(e)));
+  // deno-lint-ignore no-explicit-any
+  const runtime = (globalThis as any).EdgeRuntime;
+  if (runtime?.waitUntil) runtime.waitUntil(done);
 }
