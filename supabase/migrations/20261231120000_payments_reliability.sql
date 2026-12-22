@@ -12,8 +12,8 @@
 --    or the webhook was late) is still honoured: the buyer has paid, so they
 --    get their tickets. The seats were released when the order was cancelled,
 --    so they are taken again if there is room; if the tier filled up in the
---    meantime the tickets are issued anyway and the answer reports `oversold`
---    for the function to log.
+--    meantime the tickets are issued anyway, the order records `oversold_qty`
+--    and the webhook logs it.
 --
 -- 2. Promoter payouts reserve the commission before the transfer is sent
 --    (reserve_promoter_payout), so a run that dies after Stripe paid cannot
@@ -21,11 +21,17 @@
 --    failed gives the reservation back (release_promoter_payout); an unknown
 --    outcome stays pending until the next run asks Stripe.
 --
--- 3. Unpaid holds are swept every minute instead of every five.
+-- 3. Unpaid holds are swept every minute instead of every five, five minutes
+--    after the order's deadline instead of two.
 
 -- ---------------------------------------------------------------------------
 -- 1. Ticket fulfilment
 -- ---------------------------------------------------------------------------
+
+-- Seats issued beyond the tier's capacity by a late payment (see below). Kept
+-- on the order so an admin can find them; 0 for every normal order.
+alter table public.ticket_orders
+  add column if not exists oversold_qty int not null default 0 check (oversold_qty >= 0);
 
 create or replace function public.fulfil_ticket_order(p_order uuid, p_payment_intent text)
 returns jsonb
@@ -93,6 +99,7 @@ begin
        where id = o.tier_id and sold + reserved + v_qty <= quantity;
       if not found then
         v_oversold := v_qty;
+        update public.ticket_orders set oversold_qty = v_qty where id = o.id;
       end if;
     end if;
   end if;
@@ -212,7 +219,12 @@ grant execute on function public.release_promoter_payout(uuid) to service_role;
 
 -- ---------------------------------------------------------------------------
 -- 3. Sweep unpaid holds every minute (the query uses
---    ticket_orders_pending_expiry_idx, so it is cheap).
+--    ticket_orders_pending_expiry_idx, so it is cheap), five minutes after
+--    the order's deadline. With the old five-minute schedule and two-minute
+--    grace a hold lasted 2 to 7 minutes past its deadline; now 5 to 6, which
+--    leaves room for a late or retried webhook of a card payment made just
+--    before the Stripe session closed. A checkout paid by a delayed method
+--    gets a later deadline from ticketWebhook, so it is not swept.
 -- ---------------------------------------------------------------------------
 
 do $$
@@ -220,5 +232,27 @@ begin
   perform cron.unschedule('expire-ticket-orders');
 exception when others then null;
 end $$;
+create or replace function public.expire_stale_ticket_orders()
+returns int
+language plpgsql as $$
+declare
+  v_id uuid;
+  v_n int := 0;
+begin
+  for v_id in
+    select id from ticket_orders
+     where status = 'pending'
+       and expires_at is not null
+       and expires_at < now() - interval '5 minutes'
+  loop
+    if public.cancel_pending_ticket_order(v_id) then
+      v_n := v_n + 1;
+    end if;
+  end loop;
+  return v_n;
+end $$;
+revoke execute on function public.expire_stale_ticket_orders() from public, anon, authenticated;
+grant execute on function public.expire_stale_ticket_orders() to service_role;
+
 select cron.schedule('expire-ticket-orders', '* * * * *',
   $$select public.expire_stale_ticket_orders()$$);

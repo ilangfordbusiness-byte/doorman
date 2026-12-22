@@ -4303,11 +4303,34 @@ begin
   r := public.fulfil_ticket_order(v_over, 'pi_test_3');
   select sold, reserved, quantity into t from public.ticket_tiers where id = v_full;
   if r ->> 'state' <> 'late' or (r ->> 'oversold')::int <> 1
+     or (select oversold_qty from public.ticket_orders where id = v_over) <> 1
+     or (select oversold_qty from public.ticket_orders where id = v_late) <> 0
      or (select count(*) from public.guestlist_entries where order_id = v_over) <> 1
      or t.sold <> 0 or t.reserved <> 1 then
     raise exception 'FAIL: late payment into a full tier: % (sold % reserved %)', r, t.sold, t.reserved;
   end if;
   perform pg_temp.ok('fulfil_ticket_order honours a payment after cancellation, and reports a full tier');
+
+  -- The sweep gives a hold five minutes past its deadline, and leaves a hold
+  -- with a later deadline (a delayed payment method) alone.
+  declare
+    v_a uuid; v_b uuid; v_c uuid;
+  begin
+    perform public.reserve_tier_seats(v_tier, 3);
+    insert into public.ticket_orders (event_id, tier_id, guest_email, guest_name, quantity, unit_price_minor, paid_minor, status, expires_at)
+      values (v_ev, v_tier, 'a@test.dev', 'A', 1, 1500, 1500, 'pending', now() - interval '3 minutes') returning id into v_a;
+    insert into public.ticket_orders (event_id, tier_id, guest_email, guest_name, quantity, unit_price_minor, paid_minor, status, expires_at)
+      values (v_ev, v_tier, 'b@test.dev', 'B', 1, 1500, 1500, 'pending', now() - interval '6 minutes') returning id into v_b;
+    insert into public.ticket_orders (event_id, tier_id, guest_email, guest_name, quantity, unit_price_minor, paid_minor, status, expires_at)
+      values (v_ev, v_tier, 'c@test.dev', 'C', 1, 1500, 1500, 'pending', now() + interval '14 days') returning id into v_c;
+    perform public.expire_stale_ticket_orders();
+    if (select status from public.ticket_orders where id = v_a) <> 'pending'
+       or (select status from public.ticket_orders where id = v_b) <> 'cancelled'
+       or (select status from public.ticket_orders where id = v_c) <> 'pending' then
+      raise exception 'FAIL: the sweep grace is wrong';
+    end if;
+  end;
+  perform pg_temp.ok('unpaid holds are swept five minutes after their deadline, not before');
 
   -- A refunded order and an unknown order issue nothing.
   insert into public.ticket_orders (event_id, tier_id, guest_email, guest_name, quantity,

@@ -181,8 +181,12 @@ Deno.serve(async (req) => {
         continue;
       }
       console.log('payPromoterCommissions transfer error', res.status, JSON.stringify(transfer?.error ?? transfer));
-      if (res.status >= 500 || res.status === 429) {
-        // Stripe's own trouble: outcome unknown, settled by the next run.
+      // Only a clear refusal (a 4xx other than 429, with Stripe's error in the
+      // body) means nothing was sent. Anything else, including a 2xx whose body
+      // could not be read, may be a transfer that exists: leave it pending for
+      // the next run to look up, never give the commission back on a guess.
+      const refused = res.status >= 400 && res.status < 500 && res.status !== 429 && !!transfer?.error;
+      if (!refused) {
         unsure++;
         continue;
       }
