@@ -303,8 +303,9 @@ Deno.serve(async (req) => {
       if (promoter) params.append('metadata[promoter_id]', promoter.id);
       params.append('customer_email', user.email);
 
-      // One order, one session: a retry of this request (a network blip between
-      // us and Stripe) gets the same session back instead of a second one.
+      // One order, one session: Stripe answers a repeat of this exact call
+      // with the session it already made. (A buyer who tries again makes a new
+      // order, so a new key; the old order is cancelled or swept.)
       const sessionRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
         method: 'POST',
         headers: {
