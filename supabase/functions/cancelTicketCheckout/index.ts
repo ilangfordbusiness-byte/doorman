@@ -59,6 +59,7 @@ Deno.serve(async (req) => {
       try {
         await fetch(`https://api.stripe.com/v1/checkout/sessions/${order.stripe_session_id}/expire`, {
           method: 'POST', headers: { Authorization: `Bearer ${stripeKey}` },
+          signal: AbortSignal.timeout(8000),
         });
       } catch (e) {
         console.log('cancelTicketCheckout: stripe expire failed', e instanceof Error ? e.message : String(e));

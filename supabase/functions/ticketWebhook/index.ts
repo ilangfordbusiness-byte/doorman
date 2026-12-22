@@ -1,6 +1,8 @@
-// Stripe webhook: on checkout.session.completed, marks the order paid, issues
-// the guestlist entry (the ticket), updates counters atomically, emails the QR.
-// On checkout.session.expired, cancels the pending order and frees its seats.
+// Stripe webhook. checkout.session.completed (when paid) and
+// checkout.session.async_payment_succeeded: the order becomes paid and its
+// tickets are issued in one transaction (fulfil_ticket_order), then the QR
+// email goes out. checkout.session.expired and async_payment_failed: the
+// pending order is cancelled and its seats freed.
 // verify_jwt=false — authentication is the Stripe signature.
 import { json, serviceClient } from '../_shared/db.ts';
 import { sendTicketConfirmationEmail, ticketTypeLabel } from '../_shared/tickets.ts';
@@ -32,6 +34,39 @@ async function verifyStripeSignature(rawBody: string, sigHeader: string, secret:
   return sigs.includes(expected);
 }
 
+// Paid, or nothing to pay (a checkout whose total is zero).
+// deno-lint-ignore no-explicit-any
+export function sessionIsPaid(session: any): boolean {
+  return session?.payment_status === 'paid' || session?.payment_status === 'no_payment_required';
+}
+
+// The ticket email (every QR in one email) and the organiser's Meta purchase.
+// deno-lint-ignore no-explicit-any
+async function sendAfterPayment(svc: any, orderId: string, entryIds: string[]): Promise<void> {
+  const [{ data: order }, { data: entries }] = await Promise.all([
+    svc.from('ticket_orders').select('*').eq('id', orderId).single(),
+    svc.from('guestlist_entries').select('*').in('id', entryIds),
+  ]);
+  if (!order) return;
+  const [{ data: tier }, { data: event }] = await Promise.all([
+    order.tier_id
+      ? svc.from('ticket_tiers').select('name, description').eq('id', order.tier_id).single()
+      : Promise.resolve({ data: null }),
+    svc.from('events').select('*').eq('id', order.event_id).single(),
+  ]);
+  if (!event) return;
+  // Keep the email's order: 1 of 3, 2 of 3, 3 of 3.
+  const ordered = entryIds.map((id) => (entries ?? []).find((e: { id: string }) => e.id === id)).filter(Boolean);
+  try {
+    if (ordered.length) await sendTicketConfirmationEmail(svc, ordered, event, ticketTypeLabel(tier));
+  } catch (e) {
+    console.log('ticketWebhook email send error', e instanceof Error ? e.message : String(e));
+  }
+  // Organiser ad attribution: server-side Purchase to the business's Meta
+  // pixel (Conversions API), if it has one configured. Never throws.
+  await sendMetaPurchase(svc, order, event);
+}
+
 Deno.serve(async (req) => {
   try {
     const rawBody = await req.text();
@@ -58,97 +93,55 @@ Deno.serve(async (req) => {
 
     const svc = serviceClient();
 
-    // The buyer never paid: free the seats the checkout was holding.
-    if (stripeEvent.type === 'checkout.session.expired') {
+    // The buyer never paid: free the seats the checkout was holding. A
+    // delayed payment method (a bank debit) that failed ends the same way.
+    if (stripeEvent.type === 'checkout.session.expired'
+      || stripeEvent.type === 'checkout.session.async_payment_failed') {
       const { error } = await svc.rpc('cancel_pending_ticket_order', { p_order: orderId });
       if (error) console.log('cancel_pending_ticket_order error', error.message);
       return json({ received: true });
     }
-    if (stripeEvent.type !== 'checkout.session.completed') return json({ received: true });
-
-    // Atomically claim the order: only the delivery that flips pending -> paid
-    // proceeds. Stripe delivers duplicates and retries, so the previous
-    // read-then-write status check could let two concurrent deliveries both
-    // fulfil (double tickets + double promoter commission). The conditional
-    // update makes fulfilment exactly-once.
-    const { data: claimed, error: claimErr } = await svc.from('ticket_orders')
-      .update({ status: 'paid', stripe_payment_intent_id: session.payment_intent || '' })
-      .eq('id', orderId).eq('status', 'pending')
-      .select('*');
-    if (claimErr) throw new Error(claimErr.message);
-    if (!claimed || !claimed.length) return json({ received: true }); // already handled
-    const order = claimed[0];
-
-    const { data: tier } = order.tier_id
-      ? await svc.from('ticket_tiers').select('name, description').eq('id', order.tier_id).single()
-      : { data: null };
-
-    // Issue one ticket (entry + QR) per seat purchased. qr_secret comes from
-    // the column default. This is the critical exactly-once step: if it fails,
-    // release the claim (back to pending) so Stripe's retry reprocesses cleanly
-    // — no entries exist yet, so there is nothing to duplicate.
-    const qty = Math.max(1, Number(order.quantity) || 1);
-    const rows = Array.from({ length: qty }, (_, i) => ({
-      event_id: order.event_id,
-      order_id: order.id,
-      guest_user_id: order.guest_user_id,
-      guest_email: order.guest_email,
-      guest_name: qty > 1 ? `${order.guest_name} (${i + 1} of ${qty})` : order.guest_name,
-      status: 'approved',
-      source: 'request',
-      notes: `Paid ticket — ${tier?.name ?? ''}${qty > 1 ? ` (${i + 1} of ${qty})` : ''}`,
-    }));
-    let entries;
-    try {
-      const res = await svc.from('guestlist_entries').insert(rows).select('*');
-      if (res.error || !res.data?.length) throw new Error(res.error?.message || 'Failed to create entries');
-      entries = res.data;
-    } catch (e) {
-      await svc.from('ticket_orders')
-        .update({ status: 'pending', stripe_payment_intent_id: null })
-        .eq('id', order.id);
-      throw e;
+    if (stripeEvent.type !== 'checkout.session.completed'
+      && stripeEvent.type !== 'checkout.session.async_payment_succeeded') {
+      return json({ received: true });
+    }
+    // A completed checkout with a delayed payment method is not paid yet: its
+    // tickets come with checkout.session.async_payment_succeeded.
+    if (!sessionIsPaid(session)) {
+      console.log(`ticketWebhook: order ${orderId} completed but not paid yet (${session.payment_status})`);
+      return json({ received: true });
     }
 
-    // Side effects below run exactly once (the claim guaranteed it) but are
-    // best-effort: the order is paid and the ticket issued, so a failure here
-    // must not undo that or trigger reprocessing. Log and continue.
-    const link = await svc.from('ticket_orders')
-      .update({ guestlist_entry_id: entries[0].id }).eq('id', order.id);
-    if (link.error) console.log('ticketWebhook link entry error', link.error.message);
-
-    if (order.tier_id) {
-      const r = await svc.rpc('record_tier_sale', { p_tier: order.tier_id, p_qty: order.quantity });
-      if (r.error) console.log('record_tier_sale error', r.error.message);
+    // The order becomes paid, its tickets are issued and every counter is
+    // updated in one transaction (fulfil_ticket_order). A failure leaves no
+    // trace, so Stripe's retry starts clean; a duplicate delivery waits on the
+    // row lock and then finds the order paid.
+    const { data: result, error: fulfilErr } = await svc.rpc('fulfil_ticket_order', {
+      p_order: orderId,
+      p_payment_intent: typeof session.payment_intent === 'string' ? session.payment_intent : '',
+    });
+    if (fulfilErr) throw new Error(`fulfil_ticket_order: ${fulfilErr.message}`);
+    if (!result?.new) {
+      if (result?.state === 'missing') console.log(`ticketWebhook ERROR: paid session for unknown order ${orderId}`);
+      else if (result?.state !== 'already') console.log(`ticketWebhook ERROR: paid session for ${result?.state} order ${orderId}`);
+      return json({ received: true });
     }
-    if (order.promo_code_id) {
-      const r = await svc.rpc('record_promo_use', {
-        p_promo: order.promo_code_id, p_discount_minor: order.discount_minor,
-      });
-      if (r.error) console.log('record_promo_use error', r.error.message);
+    if (result.state === 'late') {
+      console.log(`ticketWebhook WARNING: order ${orderId} was paid after it was cancelled; tickets issued`);
     }
-    if (order.promoter_id) {
-      const r = await svc.rpc('record_promoter_sale', {
-        p_promoter: order.promoter_id,
-        p_qty: order.quantity,
-        p_paid_minor: order.paid_minor,
-        p_commission_minor: order.commission_minor,
-        p_promoter_discount_minor: order.promoter_discount_minor,
-      });
-      if (r.error) console.log('record_promoter_sale error', r.error.message);
+    if (Number(result.oversold) > 0) {
+      console.log(`ticketWebhook ERROR: order ${orderId} paid late into a full tier: ${result.oversold} ticket(s) over capacity`);
     }
 
-    // Ticket email (all QRs in one email) — non-blocking.
-    const { data: event } = await svc.from('events').select('*').eq('id', order.event_id).single();
-    try {
-      if (event) await sendTicketConfirmationEmail(svc, entries, event, ticketTypeLabel(tier));
-    } catch (e) {
-      console.log('ticketWebhook email send error', e instanceof Error ? e.message : String(e));
-    }
-
-    // Organiser ad attribution: server-side Purchase to the business's Meta
-    // pixel (Conversions API), if it has one configured. Never throws.
-    if (event) await sendMetaPurchase(svc, order, event);
+    // The ticket email and the Meta purchase run after Stripe has its answer:
+    // the tickets exist already, and a slow mail service must not hold the
+    // webhook until Stripe gives up and retries.
+    const after = sendAfterPayment(svc, orderId, result.entry_ids ?? [])
+      .catch((e) => console.log('ticketWebhook after-payment error', e instanceof Error ? e.message : String(e)));
+    // deno-lint-ignore no-explicit-any
+    const runtime = (globalThis as any).EdgeRuntime;
+    if (runtime?.waitUntil) runtime.waitUntil(after);
+    else await after;
 
     return json({ received: true });
   } catch (error) {

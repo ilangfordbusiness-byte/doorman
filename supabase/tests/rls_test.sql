@@ -4200,3 +4200,204 @@ begin
   delete from public.ticket_tiers where id = v_tier;
   delete from public.events where id = v_ev;
 end $test$;
+
+-- ---------------------------------------------------------------------------
+-- Payments reliability (20261231120000): fulfil_ticket_order turns a paid
+-- order into tickets and counters in one go, exactly once, honours a payment
+-- that arrives after the order was cancelled, and the promoter payout
+-- functions reserve, settle and give back commission exactly once. All
+-- service-role only.
+-- ---------------------------------------------------------------------------
+do $test$
+declare
+  alice uuid := '11111111-1111-1111-1111-111111111111';
+  bob   uuid := '22222222-2222-2222-2222-222222222222';
+  v_ev uuid;
+  v_tier uuid;
+  v_full uuid;
+  v_promo uuid;
+  v_prom uuid;
+  v_order uuid;
+  v_late uuid;
+  v_over uuid;
+  v_ref uuid;
+  v_hold uuid;
+  r jsonb;
+  t record;
+  v_n int;
+  v_payout uuid;
+  v_payout2 uuid;
+  v_ok boolean;
+begin
+  execute 'reset role';
+  insert into public.events (host_id, title, date, start_time, status)
+    values (alice, 'Payments test', current_date + 30, '22:00', 'published') returning id into v_ev;
+  insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+    values (v_ev, 'General', 1500, 10) returning id into v_tier;
+  insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+    values (v_ev, 'Tiny', 1500, 1) returning id into v_full;
+  insert into public.promo_codes (event_id, code, discount_percent, max_uses)
+    values (v_ev, 'PAYTEST', 10, 5) returning id into v_promo;
+  insert into public.promoters (event_id, name, email, commission_percent)
+    values (v_ev, 'Pay Promoter', 'paypromoter@test.dev', 10) returning id into v_prom;
+
+  -- A pending order of 2 that holds its seats, with a promo code and a promoter.
+  perform public.reserve_tier_seats(v_tier, 2);
+  insert into public.ticket_orders (event_id, tier_id, guest_user_id, guest_email, guest_name, quantity,
+      unit_price_minor, paid_minor, discount_minor, commission_minor, promoter_discount_minor,
+      promo_code_id, promoter_id, status)
+    values (v_ev, v_tier, bob, 'bob@test.dev', 'Bob Guest', 2, 1500, 2700, 300, 270, 0,
+      v_promo, v_prom, 'pending') returning id into v_order;
+  -- Another buyer's hold on the same tier, which must survive everything below.
+  perform public.reserve_tier_seats(v_tier, 3);
+
+  r := public.fulfil_ticket_order(v_order, 'pi_test_1');
+  select count(*) into v_n from public.guestlist_entries where order_id = v_order and status = 'approved';
+  select sold, reserved into t from public.ticket_tiers where id = v_tier;
+  if r ->> 'state' <> 'fulfilled' or (r ->> 'new')::boolean is not true or v_n <> 2
+     or jsonb_array_length(r -> 'entry_ids') <> 2 or t.sold <> 2 or t.reserved <> 3 then
+    raise exception 'FAIL: fulfil_ticket_order: % entries %, tier sold % reserved %', r, v_n, t.sold, t.reserved;
+  end if;
+  if (select status from public.ticket_orders where id = v_order) <> 'paid'
+     or (select stripe_payment_intent_id from public.ticket_orders where id = v_order) <> 'pi_test_1'
+     or (select guestlist_entry_id from public.ticket_orders where id = v_order) <> ((r -> 'entry_ids') ->> 0)::uuid
+     or (select guest_name from public.guestlist_entries where id = ((r -> 'entry_ids') ->> 1)::uuid) <> 'Bob Guest (2 of 2)'
+     or (select used_count from public.promo_codes where id = v_promo) <> 1
+     or (select tickets_sold from public.promoters where id = v_prom) <> 2
+     or (select commission_owed_minor from public.promoters where id = v_prom) <> 270 then
+    raise exception 'FAIL: fulfil_ticket_order order, names or counters are wrong';
+  end if;
+
+  -- The same payment again: nothing more.
+  r := public.fulfil_ticket_order(v_order, 'pi_test_1');
+  select count(*) into v_n from public.guestlist_entries where order_id = v_order;
+  if r ->> 'state' <> 'already' or (r ->> 'new')::boolean or v_n <> 2
+     or (select sold from public.ticket_tiers where id = v_tier) <> 2
+     or (select used_count from public.promo_codes where id = v_promo) <> 1
+     or (select tickets_sold from public.promoters where id = v_prom) <> 2 then
+    raise exception 'FAIL: a second delivery changed something: % (% entries)', r, v_n;
+  end if;
+  perform pg_temp.ok('fulfil_ticket_order issues tickets and counts the sale once, keeping other holds');
+
+  -- Paid after the order was cancelled: the tickets are issued, the seats are
+  -- taken again, other holds are untouched.
+  perform public.reserve_tier_seats(v_tier, 1);
+  insert into public.ticket_orders (event_id, tier_id, guest_user_id, guest_email, guest_name, quantity,
+      unit_price_minor, paid_minor, status)
+    values (v_ev, v_tier, bob, 'bob@test.dev', 'Bob Guest', 1, 1500, 1500, 'pending') returning id into v_late;
+  perform public.cancel_pending_ticket_order(v_late);
+  r := public.fulfil_ticket_order(v_late, 'pi_test_2');
+  select sold, reserved into t from public.ticket_tiers where id = v_tier;
+  if r ->> 'state' <> 'late' or (r ->> 'new')::boolean is not true or (r ->> 'oversold')::int <> 0
+     or (select count(*) from public.guestlist_entries where order_id = v_late) <> 1
+     or t.sold <> 3 or t.reserved <> 3 then
+    raise exception 'FAIL: late payment: % (sold % reserved %)', r, t.sold, t.reserved;
+  end if;
+
+  -- Paid late into a tier that filled up: tickets anyway, reported as oversold,
+  -- capacity rule intact.
+  insert into public.ticket_orders (event_id, tier_id, guest_user_id, guest_email, guest_name, quantity,
+      unit_price_minor, paid_minor, status)
+    values (v_ev, v_full, bob, 'bob@test.dev', 'Bob Guest', 1, 1500, 1500, 'cancelled') returning id into v_over;
+  perform public.reserve_tier_seats(v_full, 1);
+  r := public.fulfil_ticket_order(v_over, 'pi_test_3');
+  select sold, reserved, quantity into t from public.ticket_tiers where id = v_full;
+  if r ->> 'state' <> 'late' or (r ->> 'oversold')::int <> 1
+     or (select count(*) from public.guestlist_entries where order_id = v_over) <> 1
+     or t.sold <> 0 or t.reserved <> 1 then
+    raise exception 'FAIL: late payment into a full tier: % (sold % reserved %)', r, t.sold, t.reserved;
+  end if;
+  perform pg_temp.ok('fulfil_ticket_order honours a payment after cancellation, and reports a full tier');
+
+  -- A refunded order and an unknown order issue nothing.
+  insert into public.ticket_orders (event_id, tier_id, guest_email, guest_name, quantity,
+      unit_price_minor, paid_minor, status)
+    values (v_ev, v_tier, 'x@test.dev', 'X', 1, 1500, 1500, 'refunded') returning id into v_ref;
+  r := public.fulfil_ticket_order(v_ref, 'pi_test_4');
+  if r ->> 'state' <> 'refunded' or (r ->> 'new')::boolean
+     or exists (select 1 from public.guestlist_entries where order_id = v_ref) then
+    raise exception 'FAIL: refunded order: %', r;
+  end if;
+  r := public.fulfil_ticket_order(gen_random_uuid(), 'pi_test_5');
+  if r ->> 'state' <> 'missing' then
+    raise exception 'FAIL: unknown order: %', r;
+  end if;
+
+  -- Clients cannot call any of the new functions.
+  perform pg_temp.impersonate(bob, 'bob@test.dev');
+  begin
+    perform public.fulfil_ticket_order(v_ref, 'x');
+    raise exception 'FAIL: a client called fulfil_ticket_order';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.reserve_promoter_payout(bob, 'gbp', '[]'::jsonb);
+    raise exception 'FAIL: a client called reserve_promoter_payout';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.release_promoter_payout(gen_random_uuid());
+    raise exception 'FAIL: a client called release_promoter_payout';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.complete_promoter_payout(gen_random_uuid(), 'tr_x');
+    raise exception 'FAIL: a client called complete_promoter_payout';
+  exception when insufficient_privilege then null;
+  end;
+  execute 'reset role';
+  perform pg_temp.ok('fulfil_ticket_order: refunded and unknown orders issue nothing; all new functions are service-role only');
+
+  -- Promoter payouts: 270 owed. Reserve 200, then 100 more is refused whole.
+  v_payout := public.reserve_promoter_payout(bob, 'GBP', jsonb_build_array(jsonb_build_object('id', v_prom, 'share', 200)));
+  if (select commission_paid_minor from public.promoters where id = v_prom) <> 200
+     or (select status || ':' || amount_minor || ':' || currency from public.payouts where id = v_payout) <> 'pending:200:gbp' then
+    raise exception 'FAIL: reserve_promoter_payout did not reserve 200';
+  end if;
+  begin
+    perform public.reserve_promoter_payout(bob, 'gbp', jsonb_build_array(jsonb_build_object('id', v_prom, 'share', 100)));
+    raise exception 'FAIL: reserved more than was owed';
+  exception when raise_exception then
+    if sqlerrm like 'FAIL:%' then raise; end if;
+  end;
+  if (select commission_paid_minor from public.promoters where id = v_prom) <> 200
+     or (select count(*) from public.payouts where user_id = bob and role = 'promoter') <> 1 then
+    raise exception 'FAIL: a refused reservation left something behind';
+  end if;
+
+  -- Released: failed, and the 200 is owed again. Only once.
+  -- (one call per statement: the order of an OR is not fixed)
+  v_ok := public.release_promoter_payout(v_payout);
+  if not v_ok
+     or (select commission_paid_minor from public.promoters where id = v_prom) <> 0
+     or (select status from public.payouts where id = v_payout) <> 'failed' then
+    raise exception 'FAIL: release_promoter_payout';
+  end if;
+  v_ok := public.release_promoter_payout(v_payout);
+  if v_ok or (select commission_paid_minor from public.promoters where id = v_prom) <> 0 then
+    raise exception 'FAIL: a second release gave the commission back twice';
+  end if;
+
+  -- Completed: paid with its transfer, only once, and it cannot be released after.
+  v_payout2 := public.reserve_promoter_payout(bob, 'gbp', jsonb_build_array(jsonb_build_object('id', v_prom, 'share', 270)));
+  if not public.complete_promoter_payout(v_payout2, 'tr_test_1') then
+    raise exception 'FAIL: complete_promoter_payout did not complete';
+  end if;
+  v_ok := public.complete_promoter_payout(v_payout2, 'tr_test_2');
+  if v_ok then raise exception 'FAIL: a payout completed twice'; end if;
+  v_ok := public.release_promoter_payout(v_payout2);
+  if v_ok then raise exception 'FAIL: a paid payout was released'; end if;
+  if (select status || ':' || stripe_transfer_id from public.payouts where id = v_payout2) <> 'paid:tr_test_1'
+     or (select commission_paid_minor from public.promoters where id = v_prom) <> 270 then
+    raise exception 'FAIL: complete_promoter_payout left the wrong state';
+  end if;
+  perform pg_temp.ok('promoter payouts: reserve refuses more than owed, release and complete happen once');
+
+  delete from public.payouts where user_id = bob and role = 'promoter';
+  delete from public.guestlist_entries where event_id = v_ev;
+  delete from public.ticket_orders where event_id = v_ev;
+  delete from public.promoters where id = v_prom;
+  delete from public.promo_codes where id = v_promo;
+  delete from public.ticket_tiers where event_id = v_ev;
+  delete from public.events where id = v_ev;
+end $test$;

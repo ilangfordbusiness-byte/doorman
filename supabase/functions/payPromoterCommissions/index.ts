@@ -15,12 +15,62 @@ import { eventEnded } from '../_shared/eventTime.ts';
 const THRESHOLD_MINOR: Record<string, number> = { aed: 5000 };
 const THRESHOLD_FALLBACK_MINOR = 1000;
 
+// Longest wait for Stripe on one call.
+const STRIPE_TIMEOUT_MS = 20_000;
+// A pending payout younger than this may still be in flight in another run.
+const SETTLE_AFTER_MS = 10 * 60 * 1000;
+
+// Pending promoter payouts from earlier runs: ask Stripe whether the transfer
+// exists (each one is tagged with transfer_group = payout id). Found: the
+// payout is paid. Not found: it never happened, and its commission is given
+// back to be paid again. No answer: left for the next run.
+// deno-lint-ignore no-explicit-any
+async function reconcilePending(svc: any, stripeKey: string) {
+  const out = { paid: 0, released: 0, left: 0 };
+  const before = new Date(Date.now() - SETTLE_AFTER_MS).toISOString();
+  const { data: pending, error } = await svc.from('payouts')
+    .select('id, promoter_shares')
+    .eq('role', 'promoter').eq('status', 'pending').lt('created_at', before)
+    .limit(200);
+  if (error) throw new Error(`pending payouts read failed: ${error.message}`);
+  for (const p of pending ?? []) {
+    // Payouts made before reservations existed hold no shares: giving them
+    // back would give nothing back, so they are left for a person to check.
+    if (!p.promoter_shares) { out.left++; continue; }
+    try {
+      const res = await fetch(`https://api.stripe.com/v1/transfers?transfer_group=${encodeURIComponent(p.id)}&limit=1`, {
+        headers: { Authorization: `Bearer ${stripeKey}` },
+        signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+      });
+      if (!res.ok) { out.left++; continue; }
+      const list = await res.json();
+      const found = Array.isArray(list?.data) ? list.data[0] : null;
+      if (found?.id) {
+        await svc.rpc('complete_promoter_payout', { p_payout: p.id, p_transfer: found.id });
+        out.paid++;
+      } else {
+        await svc.rpc('release_promoter_payout', { p_payout: p.id });
+        out.released++;
+      }
+    } catch (e) {
+      console.log(`payPromoterCommissions: could not check payout ${p.id}:`, e instanceof Error ? e.message : String(e));
+      out.left++;
+    }
+  }
+  return out;
+}
+
 Deno.serve(async (req) => {
   try {
     if (!hasAutomationSecret(req)) return json({ error: 'Unauthorized' }, 401);
     const svc = serviceClient();
     const stripeKey = Deno.env.get('STRIPE_TEST_SECRET_KEY') || Deno.env.get('STRIPE_SECRET_KEY');
     if (!stripeKey) return json({ error: 'Stripe is not configured' }, 500);
+
+    // First settle payouts an earlier run left unfinished (it died, or Stripe
+    // did not answer in time). Their commission is counted as paid already,
+    // so they must be settled before working out what is due.
+    const reconciled = await reconcilePending(svc, stripeKey);
 
     // Read in pages: commission_owed_minor is never reset, so this list grows
     // with every promoter who ever earned, and one request stops at 1000 rows.
@@ -36,7 +86,7 @@ Deno.serve(async (req) => {
       Number(r.commission_owed_minor) > Number(r.commission_paid_minor) &&
       eventEnded(r.events, now)
     );
-    if (!due.length) return json({ ok: true, paid: 0, skipped: 'nothing due' });
+    if (!due.length) return json({ ok: true, paid: 0, skipped: 'nothing due', reconciled });
 
     // Resolve each promoter row to a profile (linked user first, email second).
     const emails = [...new Set(due.map((r) => r.email).filter(Boolean))];
@@ -79,57 +129,71 @@ Deno.serve(async (req) => {
       groups.set(key, g);
     }
 
-    let paid = 0, failed = 0, belowThreshold = 0;
+    let paid = 0, failed = 0, unsure = 0, belowThreshold = 0;
     for (const g of groups.values()) {
       if (g.amount < (THRESHOLD_MINOR[String(g.currency || 'gbp').toLowerCase()] ?? THRESHOLD_FALLBACK_MINOR)) { belowThreshold++; continue; }
 
-      // Payout row first, then the transfer keyed on it — a crash or retry can
-      // never double-pay (Stripe dedupes on the idempotency key).
-      const { data: payout, error: payoutErr } = await svc.from('payouts').insert({
-        user_id: g.profile.id, role: 'promoter', amount_minor: g.amount,
-        currency: g.currency, status: 'pending',
-      }).select('id').single();
-      if (payoutErr || !payout) { failed++; continue; }
+      // Reserve first: the payout row and the commission counted as paid, in
+      // one transaction. Then the transfer, keyed on the payout, so Stripe
+      // sends it once however often this is retried. A run that dies after
+      // Stripe paid can no longer pay the same commission again.
+      const { data: payoutId, error: reserveErr } = await svc.rpc('reserve_promoter_payout', {
+        p_user: g.profile.id, p_currency: g.currency, p_shares: g.rows,
+      });
+      if (reserveErr || !payoutId) {
+        console.log('payPromoterCommissions reserve error', reserveErr?.message);
+        failed++;
+        continue;
+      }
 
       const params = new URLSearchParams();
       params.append('amount', String(g.amount));
       params.append('currency', g.currency);
       params.append('destination', String(g.profile.stripe_account_id));
       params.append('description', 'DoorMan promoter commissions');
-      params.append('metadata[payout_id]', payout.id);
-      const res = await fetch('https://api.stripe.com/v1/transfers', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${stripeKey}`,
-          'Content-Type': 'application/x-www-form-urlencoded',
-          'Idempotency-Key': `promoter-payout-${payout.id}`,
-        },
-        body: params,
-      });
-      const transfer = await res.json();
-      if (!res.ok || transfer.error) {
-        console.log('payPromoterCommissions transfer error',
-          JSON.stringify(transfer.error ?? transfer));
-        await svc.from('payouts').update({ status: 'failed' }).eq('id', payout.id);
-        failed++;
+      params.append('transfer_group', String(payoutId));
+      params.append('metadata[payout_id]', String(payoutId));
+      // deno-lint-ignore no-explicit-any
+      let res: Response, transfer: any;
+      try {
+        res = await fetch('https://api.stripe.com/v1/transfers', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${stripeKey}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Idempotency-Key': `promoter-payout-${payoutId}`,
+          },
+          body: params,
+          signal: AbortSignal.timeout(STRIPE_TIMEOUT_MS),
+        });
+        transfer = await res.json().catch(() => ({}));
+      } catch (e) {
+        // No answer: the transfer may or may not exist. Leave the payout
+        // pending; the next run asks Stripe and settles it.
+        console.log(`payPromoterCommissions: no answer for payout ${payoutId}, left pending:`,
+          e instanceof Error ? e.message : String(e));
+        unsure++;
         continue;
       }
-
-      await svc.from('payouts').update({
-        status: 'paid', stripe_transfer_id: transfer.id,
-      }).eq('id', payout.id);
-      for (const row of g.rows) {
-        const { data: current } = await svc.from('promoters')
-          .select('commission_paid_minor').eq('id', row.id).single();
-        await svc.from('promoters').update({
-          commission_paid_minor: Number(current?.commission_paid_minor ?? 0) + row.share,
-        }).eq('id', row.id);
+      if (res.ok && transfer?.id) {
+        await svc.rpc('complete_promoter_payout', { p_payout: payoutId, p_transfer: transfer.id });
+        paid++;
+        continue;
       }
-      paid++;
+      console.log('payPromoterCommissions transfer error', res.status, JSON.stringify(transfer?.error ?? transfer));
+      if (res.status >= 500 || res.status === 429) {
+        // Stripe's own trouble: outcome unknown, settled by the next run.
+        unsure++;
+        continue;
+      }
+      // Stripe refused the transfer: nothing was sent. Give the commission
+      // back so a later run pays it.
+      await svc.rpc('release_promoter_payout', { p_payout: payoutId });
+      failed++;
     }
 
-    return json({ ok: true, paid, failed, below_threshold: belowThreshold,
-      no_stripe: skippedNoStripe });
+    return json({ ok: true, paid, failed, unsure, below_threshold: belowThreshold,
+      no_stripe: skippedNoStripe, reconciled });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     console.log('payPromoterCommissions error', msg);
