@@ -471,6 +471,11 @@ verify_jwt = false
 [functions.announcePush]
 verify_jwt = false
 
+# announceEmail: one-off email about one event to every account, run by hand
+# with AUTOMATION_SECRET.
+[functions.announceEmail]
+verify_jwt = false
+
 # notifyEventLive: the new-event push, called by the events_live_push_*
 # triggers with AUTOMATION_SECRET.
 [functions.notifyEventLive]

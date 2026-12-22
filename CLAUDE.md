@@ -202,7 +202,13 @@ new tickets of a live event go on sale; called by a cron sweep, see below),
 `notifyGuestApproved` (the "you're on the list" push; called by a database
 trigger, see below),
 `announcePush` (one-off push to every device, run by hand; dry run unless
-the body carries `confirm: "send"`),
+the body carries `confirm: "send"`; with `event_id` it leaves out people who
+have a place on that event),
+`announceEmail` (one-off email about one event to every account, run by hand
+with `AUTOMATION_SECRET`; dry run unless `confirm: "send"`, which returns the
+HTML; `only_email` sends a test; `bulk`, so unsubscribes are skipped; leaves
+out banned accounts and people with a place on the event; shows the cheapest
+ticket on sale at its listed price, without the booking fee),
 `unsubscribeEmail` (email opt-out, HMAC-token auth),
 `autoCheckoutGuests` (cron), `acceptCoHost`, business team invites
 (`inviteBusinessMember` emails the invite, owner-only; `acceptBusinessMember`),
