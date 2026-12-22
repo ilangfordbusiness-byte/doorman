@@ -2,6 +2,9 @@ import { serviceClient } from './db.ts';
 import { timeZoneSuffix } from './eventTime.ts';
 import { isRetryableStatus, MAX_SEND_ATTEMPTS, retryDelayMs } from './emailRetry.ts';
 import { gmailDarkMode } from './gmailDark.ts';
+
+// Longest wait for one call to Resend before it counts as a failed try.
+const RESEND_TIMEOUT_MS = 10_000;
 // Email via Resend (replaces the original app Core.SendEmail). Never throws — returns
 // { sent, error } so callers log failures without blocking the main flow.
 // With no RESEND_API_KEY set (local dev), logs and no-ops.
@@ -70,6 +73,9 @@ export async function sendEmail(
             'Idempotency-Key': idempotencyKey,
           },
           body,
+          // A hung connection counts as a failed try (same key, so a retry
+          // cannot send twice).
+          signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
         });
       } catch (e) {
         lastError = e instanceof Error ? e.message : String(e);
@@ -222,6 +228,7 @@ async function postBatch(key: string, body: string, idempotencyKey: string): Pro
           'x-batch-validation': 'permissive',
         },
         body,
+        signal: AbortSignal.timeout(RESEND_TIMEOUT_MS),
       });
       const text = await res.text();
       if (!res.ok) {
