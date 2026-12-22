@@ -8,7 +8,7 @@ import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom"
 import { api } from "@/api/data";
 import { shareUrl, isNative, openInAppBrowser } from "@/lib/native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { tierSoldOut, tierScheduled, nextTierRelease, tierRemaining, tierUpcomingText } from "@/lib/tiers";
+import { tierSoldOut, tierScheduled, nextTierRelease, tierUpcomingText } from "@/lib/tiers";
 import { useStripeStatus } from "@/hooks/useStripeStatus";
 import { useBusinessStripeStatus } from "@/hooks/useBusinessStripeStatus";
 import {
@@ -736,15 +736,13 @@ export default function EventDetails() {
                   )}
                   {liveTiers.map((t) => {
                     const scheduled = tierScheduled(t);
-                    const left = tierRemaining(t);
                     return (
                       <div key={t.id} className="flex items-center justify-between gap-3 px-4 py-3.5">
                         <div className="min-w-0">
                           <p className="text-[15px] font-semibold">{t.name}</p>
                           {t.description && <p className="text-xs text-muted-foreground whitespace-pre-line break-words">{t.description}</p>}
-                          {scheduled
-                            ? <p className="text-xs text-sky-300">{tierUpcomingText(t, tiers)}</p>
-                            : left > 0 && left <= 20 && <p className="text-xs text-amber-300">Only {left} left</p>}
+                          {/* Guests are not told how many tickets are left in a tier. */}
+                          {scheduled && <p className="text-xs text-sky-300">{tierUpcomingText(t, tiers)}</p>}
                         </div>
                         <p className={`font-heading font-bold text-lg flex-shrink-0 ${scheduled ? "text-muted-foreground" : ""}`}>{sym}{fmtPrice(t.price)}</p>
                       </div>
