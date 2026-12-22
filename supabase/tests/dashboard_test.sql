@@ -730,3 +730,74 @@ begin
 
   execute 'reset role';
 end $badge$;
+
+-- ---------------------------------------------------------------------------
+-- Who's going never shows an email (20261231140000_whos_going_names_not_emails.sql):
+-- an entry written with no name takes the account's name, a name the account
+-- gets later fills entries that have none, a name already there is kept, and
+-- get_event_attendees falls back to "Guest", never the email.
+-- ---------------------------------------------------------------------------
+do $t$
+declare
+  h uuid := gen_random_uuid(); a uuid := gen_random_uuid(); b uuid := gen_random_uuid(); c uuid := gen_random_uuid();
+  ev uuid; r jsonb; n text;
+begin
+  insert into auth.users (id, email, aud, role, email_confirmed_at) values
+    (h, 'nt-host@test.dev', 'authenticated', 'authenticated', now()),
+    (a, 'nt-a@test.dev', 'authenticated', 'authenticated', now()),
+    (b, 'nt-b@test.dev', 'authenticated', 'authenticated', now()),
+    (c, 'nt-c@test.dev', 'authenticated', 'authenticated', now());
+  update profiles set full_name = 'Host Person' where id = h;
+  update profiles set full_name = 'Alice Named' where id = a;
+  update profiles set full_name = '' where id in (b, c);
+  insert into events (host_id, title, date, start_time, status, is_public, currency)
+    values (h, 'Names test', current_date + 3, '20:00', 'published', false, 'gbp') returning id into ev;
+
+  -- a joins with an empty name: the trigger takes the account's name.
+  insert into guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, source)
+    values (ev, a, 'nt-a@test.dev', '', 'approved', 'invite_link');
+  select guest_name into n from guestlist_entries where event_id = ev and guest_user_id = a;
+  if n <> 'Alice Named' then raise exception 'FAIL insert default: %', n; end if;
+
+  -- b joins before the account has a name, then sets one.
+  insert into guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, source)
+    values (ev, b, 'nt-b@test.dev', '', 'approved', 'invite_link');
+  select guest_name into n from guestlist_entries where event_id = ev and guest_user_id = b;
+  if n <> '' then raise exception 'FAIL nameless account changed the entry: %', n; end if;
+  update profiles set full_name = 'Bob Later' where id = b;
+  select guest_name into n from guestlist_entries where event_id = ev and guest_user_id = b;
+  if n <> 'Bob Later' then raise exception 'FAIL later name not filled: %', n; end if;
+
+  -- A name already there is never changed.
+  update profiles set full_name = 'Bob Renamed' where id = b;
+  select guest_name into n from guestlist_entries where event_id = ev and guest_user_id = b;
+  if n <> 'Bob Later' then raise exception 'FAIL existing name overwritten: %', n; end if;
+
+  -- c has no name anywhere: Who's going says "Guest", never the email.
+  insert into guestlist_entries (event_id, guest_user_id, guest_email, guest_name, status, source)
+    values (ev, c, 'nt-c@test.dev', '', 'approved', 'invite_link');
+
+  perform set_config('request.jwt.claims', json_build_object('sub', a, 'email', 'nt-a@test.dev', 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', a::text, true);
+  execute 'set local role authenticated';
+  r := public.get_event_attendees(ev, 0, 10);
+  execute 'reset role';
+  if jsonb_path_exists(r -> 'attendees', '$[*] ? (@.name like_regex "@")') then
+    raise exception 'FAIL an email shown as a name: %', r;
+  end if;
+  if not jsonb_path_exists(r -> 'attendees', '$[*] ? (@.name == "Guest")')
+     or not jsonb_path_exists(r -> 'attendees', '$[*] ? (@.name == "Bob Later")') then
+    raise exception 'FAIL names wrong: %', r -> 'attendees';
+  end if;
+
+  -- A guest updating their own profile name still works (guard trigger).
+  perform set_config('request.jwt.claims', json_build_object('sub', c, 'email', 'nt-c@test.dev', 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', c::text, true);
+  execute 'set local role authenticated';
+  update profiles set full_name = 'Cara Self' where id = c;
+  execute 'reset role';
+  select guest_name into n from guestlist_entries where event_id = ev and guest_user_id = c;
+  if n <> 'Cara Self' then raise exception 'FAIL own profile save did not fill the entry: %', n; end if;
+
+  raise notice 'WHOS GOING NAMES PASSED';
+end $t$;
