@@ -206,3 +206,103 @@ export function createCheckInTracker({ now = defaultNow } = {}) {
     },
   };
 }
+
+// ---------------------------------------------------------------------------
+// Speed mode (pages/DoormanScanner.jsx): a scan checks the guest in at once,
+// in one request (checkInPass with action "check_in"), and the camera never
+// stops. The helpers below hold its rules.
+// ---------------------------------------------------------------------------
+
+// The two ways a scanner can work, remembered on the phone (localStorage).
+export const SCAN_MODES = ["speed", "detail"];
+export const DEFAULT_SCAN_MODE = "speed";
+export const SCAN_MODE_KEY = "doorman.scanMode";
+export function readScanMode(value) {
+  return SCAN_MODES.includes(value) ? value : DEFAULT_SCAN_MODE;
+}
+
+// How long the green "Checked in" stays before the camera reads again. A
+// plus-one stays longer, so the door sees that two people go in.
+export const SPEED_OK_MS = 1200;
+export const SPEED_OK_PLUS_ONE_MS = 2500;
+// "No answer" clears by itself too: the door scans the same pass again.
+export const SPEED_NO_ANSWER_MS = 2500;
+export function speedFlashMs(data) {
+  return data?.plus_one ? SPEED_OK_PLUS_ONE_MS : SPEED_OK_MS;
+}
+
+// After a green check-in the pass is often still in front of the camera.
+// Reading it again would show "Already used" for the guest who was just let
+// in, so this phone ignores that entry until it has been out of view for this
+// long (each sighting restarts the wait). Only passes this phone checked in
+// itself are ignored, and they are checked in already.
+export const SPEED_IGNORE_SAME_MS = 10_000;
+
+// The guest-list entry a scanned pass is for, read from the code itself, or
+// null. The three pass formats are parsed by the server in
+// supabase/functions/_shared/qrCode.ts (tests/unit/scanRequest.test.mjs checks
+// that both agree):
+//   DM3.<32 hex>.<window>.<sig>   compact live code: the entry id as hex
+//   base64(JSON { gid, ... })     static and older live codes
+// It lets this phone know a pass by its entry even when the code changes every
+// few seconds (live passes), before any answer from the server.
+const COMPACT_RE = /^DM3\.([0-9A-F]{32})\.[0-9A-Z]{1,9}\.[0-9A-F]{20}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function passEntryId(raw, decodeBase64 = defaultBase64) {
+  if (typeof raw !== "string") return null;
+  const text = raw.trim();
+  const m = COMPACT_RE.exec(text);
+  if (m) {
+    const h = m[1].toLowerCase();
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  try {
+    const obj = JSON.parse(decodeBase64(text));
+    const gid = isObject(obj) && typeof obj.gid === "string" ? obj.gid.toLowerCase() : null;
+    return gid && UUID_RE.test(gid) ? gid : null;
+  } catch {
+    return null;
+  }
+}
+// atob is in every browser, the iOS WebView and node (used by the unit tests).
+function defaultBase64(text) {
+  return atob(text);
+}
+
+// The passes this phone checked in a moment ago (speed mode), by entry id.
+export function createRecentCheckIns({ now = defaultNow, ignoreMs = SPEED_IGNORE_SAME_MS } = {}) {
+  const seen = new Map();
+  return {
+    add(entryId) {
+      if (entryId) seen.set(entryId, now());
+    },
+    // True while a scan of this entry should be ignored without a word.
+    ignores(entryId) {
+      if (!entryId || !seen.has(entryId)) return false;
+      if (now() - seen.get(entryId) > ignoreMs) {
+        seen.delete(entryId);
+        return false;
+      }
+      seen.set(entryId, now()); // still in view: wait again from now
+      return true;
+    },
+  };
+}
+
+// What the speed scanner shows for one answer (the overlay over the camera):
+//   "ok"       green, clears by itself after speedFlashMs
+//   "used"     amber, stays until tapped
+//   "invalid"  red, stays until tapped
+//   "unsure"   blue "checked in a moment ago, confirm with the guest", stays
+//   "wait"     grey "too many attempts" (scanner links), stays until the wait is over
+// `verdict` is the tracker's reading of an already_used answer, when there was one.
+export function speedOutcome(data, verdict = null) {
+  if (data?.rate_limited) return "wait";
+  if (data?.valid && data?.checked_in) return "ok";
+  if (data?.already_used) {
+    if (verdict === "confirmed") return "ok";
+    if (verdict === "unsure") return "unsure";
+    return "used";
+  }
+  return "invalid";
+}

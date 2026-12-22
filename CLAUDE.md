@@ -173,7 +173,7 @@ dev.sh               One-command local stack
 | `/invite/:code` | InvitePage | invitee |
 | `/g/:token` | GuestlistRequest (guestlist link: password, account, request; `/g/*` is not a universal link, so it opens in the browser) | everyone; asking needs an account, made on the page |
 | `/pass/:id` | GuestPass (QR) | guest |
-| `/scanner` | DoormanScanner | host, co-host, staff |
+| `/scanner` | DoormanScanner (Speed mode, the default: a scan checks the guest in and the camera never stops, with Undo; Detail mode: look at the pass, then tap Check In; the choice is kept on the phone) | host, co-host, staff |
 | `/scan` | DoorLinkScanner (DoormanScanner in link mode: scan and check in for one event, nothing else; the token is in the URL fragment only, `/scan#<token>`) | anyone who holds a door scanner link; no session needed |
 | `/business/*` | Business account pages | business owners and team members |
 | `/business/:id/invite` | BusinessInvite (accept/decline a team invite) | invitee |
@@ -187,7 +187,9 @@ Money and side effects live here: `createTicketCheckout`, `ticketWebhook`
 (Stripe, exactly-once fulfilment), `refundTicket`, `stripeConnect`,
 `payPromoterCommissions`, ticket transfers (`initiateTicketTransfer`,
 `acceptTicketTransfer`), `validateQR` (door check-in; a caller is a signed-in
-staff member, or a door scanner link in the `x-door-link` header), `doorLinks`
+staff member, or a door scanner link in the `x-door-link` header; every answer
+about a pass has `entry_id` and the ticket, `ticket_name` / `ticket_note`, and
+for signed-in staff also `entry_source` and `guest_instagram`), `doorLinks`
 (door scanner links: `create` / `list` / `revoke` for the event's managers,
 `info` for the link holder; `info` and link scans are rate limited and answer
 HTTP 429 over the limit), `sendTicketEmail`,
@@ -218,7 +220,12 @@ server picks the people; words in `_shared/detailsReminder.ts`),
 `manageTicketCatalog`, `deleteAccount`, door lists (`inviteDoorListMember`,
 owner-only: adds someone to a door list by email and emails them the link),
 and admin (`adminUsers`, `adminEvents`; `adminEvents` is also the only writer
-of the platform fee: `set_default_fee`, `set_fee`, `list_custom_fees`).
+of the platform fee: `set_default_fee`, `set_fee`, `list_custom_fees`;
+`adminLive` is the Admin > Live tab, read-only: `events` for the picker and
+`snapshot`, which is the service-role-only SQL function `admin_live_event`
+(door, names, scanners, sales, database health, migration `20261230120000`)
+plus the server's CPU and memory from the project's metrics endpoint,
+`_shared/liveMetrics.ts`).
 
 Webhook and cron functions are `verify_jwt = false` and authenticate with the
 Stripe signature or the `AUTOMATION_SECRET` header instead of a user JWT.

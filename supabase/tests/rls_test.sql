@@ -4120,3 +4120,83 @@ begin
 
   execute 'reset role';
 end $test$;
+
+-- ---------------------------------------------------------------------------
+-- Admin > Live (20261230120000): admin_live_event is service-role only, and
+-- its door counts, names and sales are right.
+-- ---------------------------------------------------------------------------
+do $test$
+declare
+  alice uuid := '11111111-1111-1111-1111-111111111111';
+  v_ev uuid;
+  v_tier uuid;
+  v_order uuid;
+  r jsonb;
+begin
+  if exists (
+    select 1 from unnest(array['anon', 'authenticated']) x(role)
+     where has_function_privilege(x.role, 'public.admin_live_event(uuid)', 'EXECUTE')
+  ) then raise exception 'FAIL: a client role can run admin_live_event'; end if;
+  if not has_function_privilege('service_role', 'public.admin_live_event(uuid)', 'EXECUTE') then
+    raise exception 'FAIL: service_role cannot run admin_live_event';
+  end if;
+  perform pg_temp.ok('admin live: admin_live_event is service-role only');
+
+  if public.admin_live_event(gen_random_uuid()) is not null then
+    raise exception 'FAIL: admin_live_event answered for an unknown event';
+  end if;
+
+  insert into public.events (host_id, title, date, start_time, end_time, status, is_public)
+    values (alice, 'Live panel night', current_date, '23:00', '03:00', 'published', true) returning id into v_ev;
+  insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+    values (v_ev, 'Early', 2000, 100) returning id into v_tier;
+  insert into public.ticket_orders (event_id, tier_id, guest_email, guest_name, quantity, unit_price_minor, paid_minor, status)
+    values (v_ev, v_tier, 'buyer1@test.dev', 'Buyer One', 1, 2000, 2000, 'paid') returning id into v_order;
+  insert into public.ticket_orders (event_id, tier_id, guest_email, guest_name, quantity, unit_price_minor, paid_minor, status)
+    values (v_ev, v_tier, 'buyer2@test.dev', 'Buyer Two', 1, 2000, 2000, 'cancelled');
+  insert into public.guestlist_entries (event_id, guest_email, guest_name, status, source, checked_in_at, checked_in_by)
+    values (v_ev, 'in1@test.dev', 'In One', 'checked_in', 'manual', now() - interval '2 minutes', alice),
+           (v_ev, 'in2@test.dev', 'In Two', 'checked_in', 'manual', now() - interval '40 minutes', alice),
+           (v_ev, 'wait@test.dev', 'Still Coming', 'approved', 'manual', null, null),
+           (v_ev, 'ask@test.dev', 'Asking', 'requested', 'request', null, null),
+           (v_ev, 'no@test.dev', 'Denied', 'denied', 'request', null, null);
+
+  r := public.admin_live_event(v_ev);
+  if (r #>> '{door,on_list}')::int <> 3 or (r #>> '{door,checked_in}')::int <> 2
+     or (r #>> '{door,checkins_5m}')::int <> 1 or (r #>> '{door,checkins_15m}')::int <> 1
+     or (r #>> '{door,requested}')::int <> 1 then
+    raise exception 'FAIL: admin_live_event door counts are wrong: %', r -> 'door';
+  end if;
+  if jsonb_array_length(r -> 'names') <> 2 or r #>> '{names,0,name}' <> 'In One' then
+    raise exception 'FAIL: admin_live_event names are wrong: %', r -> 'names';
+  end if;
+  if jsonb_array_length(r -> 'scanners') <> 1 or (r #>> '{scanners,0,total}')::int <> 2
+     or (r #>> '{scanners,0,last_15m}')::int <> 1 then
+    raise exception 'FAIL: admin_live_event scanners are wrong: %', r -> 'scanners';
+  end if;
+  if jsonb_array_length(r -> 'timeline') <> 36
+     or (select sum((x ->> 'n')::int) from jsonb_array_elements(r -> 'timeline') x) <> 2 then
+    raise exception 'FAIL: admin_live_event timeline is wrong: %', r -> 'timeline';
+  end if;
+  if (r #>> '{sales,tickets}')::int <> 1 or (r #>> '{sales,gross_minor}')::int <> 2000
+     or r #>> '{last_buyer,name}' <> 'Buyer One' or r #>> '{last_buyer,tier}' <> 'Early' then
+    raise exception 'FAIL: admin_live_event sales are wrong: % %', r -> 'sales', r -> 'last_buyer';
+  end if;
+  -- 23:00 to 03:00 ends at 03:00 the next morning on the event's clock
+  -- (compared on the clock, so a clock-change night still passes)
+  if ((r #>> '{event,ends_at}')::timestamptz at time zone 'Europe/London')
+       <> (current_date + 1) + time '03:00'
+     or ((r #>> '{event,starts_at}')::timestamptz at time zone 'Europe/London')
+       <> current_date + time '23:00' then
+    raise exception 'FAIL: admin_live_event end of night is wrong: %', r -> 'event';
+  end if;
+  if (r #>> '{health,max_connections}')::int < 1 or (r #>> '{health,connections}')::int < 1 then
+    raise exception 'FAIL: admin_live_event health is wrong: %', r -> 'health';
+  end if;
+  perform pg_temp.ok('admin live: door counts, names, scanners, timeline, sales and night end are right');
+
+  delete from public.guestlist_entries where event_id = v_ev;
+  delete from public.ticket_orders where event_id = v_ev;
+  delete from public.ticket_tiers where id = v_tier;
+  delete from public.events where id = v_ev;
+end $test$;
