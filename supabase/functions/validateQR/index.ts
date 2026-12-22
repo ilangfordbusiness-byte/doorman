@@ -10,6 +10,13 @@
 // of the link's event only, has no name-based check-in, gets no guest email,
 // and can undo only a check-in made through the same link. Link requests are
 // rate limited (_shared/doorRate.ts); requests from signed-in staff are not.
+//
+// Every answer about a pass carries `entry_id` and the ticket it is for
+// (`ticket_name`, `ticket_note`: the tier's name and description, both public
+// on the event page). Signed-in staff also get how the guest got on the list
+// (`entry_source`) and their Instagram; a link holder does not. The speed
+// scanner checks in straight from the scan (action=check_in), so this one
+// answer is all the door sees.
 import { getCaller, json, preflight, serviceClient } from '../_shared/db.ts';
 import { DOOR_LINK_HEADER, doorLinkStatus, resolveDoorLink, touchDoorLink, unknownDoorLink } from '../_shared/doorLink.ts';
 import { doorRateGate, doorRateLimitedBody } from '../_shared/doorRate.ts';
@@ -124,7 +131,11 @@ Deno.serve(async (req) => {
       return json({ valid: false, error: 'This pass is for a different event' });
     }
 
-    const { data: event } = await svc.from('events').select('*').eq('id', eid).single();
+    // The event and the ticket the pass is for, read together.
+    const [{ data: event }, ticket] = await Promise.all([
+      svc.from('events').select('*').eq('id', eid).single(),
+      ticketOf(svc, entry.order_id),
+    ]);
 
     // A live-QR event rejects the static code: otherwise a guest could screenshot
     // their static pass and pass it on, which is exactly what live passes prevent.
@@ -139,36 +150,51 @@ Deno.serve(async (req) => {
     let isStaff = !!door && !!event && event.id === door.event_id;
     if (!isStaff && door) return json({ valid: false, error: 'Not authorized for this event' }, 403);
     if (!isStaff) isStaff = !!event && event.host_id === user.id;
-    if (!isStaff) {
-      const { count: coHost } = await svc.from('event_co_hosts')
-        .select('id', { count: 'exact', head: true })
-        .eq('event_id', eid).eq('status', 'accepted')
-        .or(`user_id.eq.${user.id},email.eq.${user.email}`);
-      isStaff = (coHost ?? 0) > 0;
-    }
-    if (!isStaff) {
-      const { count: staff } = await svc.from('event_staff')
-        .select('id', { count: 'exact', head: true })
-        .eq('event_id', eid)
-        .or(`user_id.eq.${user.id},email.eq.${user.email}`);
-      isStaff = (staff ?? 0) > 0;
-    }
-    // Business-account events: the owner and accepted co-managers run the door too.
-    if (!isStaff && event?.business_id) {
-      const { data: biz } = await svc.from('business_accounts')
-        .select('owner_id').eq('id', event.business_id).maybeSingle();
-      isStaff = biz?.owner_id === user.id;
-      if (!isStaff) {
-        const { count: member } = await svc.from('business_members')
+    if (!isStaff && event) {
+      // Co-host, door staff, or (business-account events) the owner or an
+      // accepted co-manager. Any one is enough. The four reads are independent,
+      // so they go together: one round trip instead of up to four in a row.
+      const who = `user_id.eq.${user.id},email.eq.${user.email}`;
+      const [coHost, staff, biz, member] = await Promise.all([
+        svc.from('event_co_hosts')
           .select('id', { count: 'exact', head: true })
-          .eq('business_id', event.business_id).eq('status', 'accepted')
-          .or(`user_id.eq.${user.id},email.eq.${user.email}`);
-        isStaff = (member ?? 0) > 0;
-      }
+          .eq('event_id', eid).eq('status', 'accepted')
+          .or(who),
+        svc.from('event_staff')
+          .select('id', { count: 'exact', head: true })
+          .eq('event_id', eid)
+          .or(who),
+        event.business_id
+          ? svc.from('business_accounts').select('owner_id').eq('id', event.business_id).maybeSingle()
+          : Promise.resolve({ data: null }),
+        event.business_id
+          ? svc.from('business_members')
+            .select('id', { count: 'exact', head: true })
+            .eq('business_id', event.business_id).eq('status', 'accepted')
+            .or(who)
+          : Promise.resolve({ count: 0 }),
+      ]);
+      isStaff = (coHost.count ?? 0) > 0
+        || (staff.count ?? 0) > 0
+        || (!!biz.data && biz.data.owner_id === user.id)
+        || (member.count ?? 0) > 0;
     }
     if (!isStaff) return json({ valid: false, error: 'Not authorized for this event' }, 403);
 
     if (door) await touchDoorLink(svc, door);
+
+    // What the door sees about the pass, in every answer below that names the
+    // guest. A link holder gets the ticket only (it is public on the event
+    // page), never how the guest got on the list or their Instagram.
+    const details = {
+      entry_id: entry.id,
+      ticket_name: ticket?.name ?? null,
+      ticket_note: ticket?.description ?? null,
+      ...(door ? {} : {
+        entry_source: entry.order_id ? 'bought' : (entry.source === 'request' ? 'request' : 'added'),
+        guest_instagram: entry.guest_instagram || null,
+      }),
+    };
 
     // Undo a check-in (door mis-tap). Guarded so it only reverts a checked-in row.
     if (action === 'uncheck') {
@@ -185,7 +211,7 @@ Deno.serve(async (req) => {
         }
         return json({ valid: false, error: 'Guest is not checked in' });
       }
-      return json({ valid: true, checked_in: false, unchecked: true, guest_name: entry.guest_name, event_name: event?.title });
+      return json({ valid: true, checked_in: false, unchecked: true, guest_name: entry.guest_name, event_name: event?.title, entry_id: entry.id });
     }
 
     // The answer for a ticket that is already checked in. The last three
@@ -210,7 +236,11 @@ Deno.serve(async (req) => {
         status: 'checked_in',
         checked_in_at: row.checked_in_at,
         checked_in_at_display: scannedAt,
-        entry_id: entry.id,
+        ...details,
+        // The plus-one too: when this phone's own check-in got no answer, the
+        // speed scanner shows this answer as the green, and the door must see the +1.
+        plus_one: !!(entry.plus_one && event?.plus_one_allowed),
+        plus_one_name: entry.plus_one && event?.plus_one_allowed ? entry.plus_one_name : null,
         // Made by this same account, or through this same scanner link.
         checked_in_by_caller: door
           ? row.checked_in_via_link === door.id
@@ -230,6 +260,7 @@ Deno.serve(async (req) => {
         guest_name: entry.guest_name,
         event_name: event?.title,
         status: entry.status,
+        ...details,
       });
     }
 
@@ -261,6 +292,7 @@ Deno.serve(async (req) => {
         // Only surface a plus-one the host actually allowed for this event.
         plus_one: showPlusOne,
         plus_one_name: showPlusOne ? entry.plus_one_name : null,
+        ...details,
       });
     }
 
@@ -274,11 +306,28 @@ Deno.serve(async (req) => {
       status: entry.status,
       plus_one: showPlusOne,
       plus_one_name: showPlusOne ? entry.plus_one_name : null,
-      // Lets a scanner match this pass with a later answer about the same
-      // entry (a live pass shows a different code each time).
-      entry_id: entry.id,
+      // entry_id (in details) lets a scanner match this pass with a later
+      // answer about the same entry (a live pass shows a different code each time).
+      ...details,
     });
   } catch (error) {
     return json({ error: error instanceof Error ? error.message : String(error) }, 500);
   }
 });
+
+// The ticket a pass is for: the tier of the entry's paid order, or null for an
+// entry with no order (guest-list requests, invites, manual adds). A transferred
+// ticket keeps its order_id, so the new holder's pass shows the same ticket.
+// Never throws: the door must not fail because this extra read did.
+// deno-lint-ignore no-explicit-any
+async function ticketOf(svc: any, orderId: string | null): Promise<{ name: string; description: string | null } | null> {
+  if (!orderId) return null;
+  try {
+    const { data: order } = await svc.from('ticket_orders').select('tier_id').eq('id', orderId).maybeSingle();
+    if (!order?.tier_id) return null;
+    const { data: tier } = await svc.from('ticket_tiers').select('name, description').eq('id', order.tier_id).maybeSingle();
+    return tier ? { name: tier.name, description: tier.description ?? null } : null;
+  } catch {
+    return null;
+  }
+}

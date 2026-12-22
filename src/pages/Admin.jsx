@@ -13,6 +13,7 @@ import { useToast } from "@/components/ui/use-toast";
 import LoadingSpinner from "@/components/LoadingSpinner";
 import UserAvatar from "@/components/UserAvatar";
 import { CustomFeeList, EventFeeDialog, EventFeeLine, PlatformFeeCard } from "@/components/admin/AdminFees";
+import AdminLive from "@/components/admin/AdminLive";
 import moment from "moment";
 
 // Super-admins may "Act as" another user. UI gate only — the adminUsers edge
@@ -21,6 +22,7 @@ const SUPER_ADMIN_EMAILS = ["ilangfordbusiness@gmail.com", "akshay.irudayaraj@gm
 
 const TABS = [
   { id: "dashboard", label: "Dashboard" },
+  { id: "live", label: "Live" },
   { id: "users", label: "Users" },
   { id: "events", label: "Events" },
   { id: "reports", label: "Reports" },
@@ -36,7 +38,8 @@ export default function Admin() {
   if (me?.role !== "admin") return <Navigate to="/" replace />;
 
   return (
-    <div className="max-w-2xl mx-auto px-4 pt-4 pb-10">
+    // Live is a monitor: it gets the width of a laptop screen.
+    <div className={`${tab === "live" ? "max-w-5xl" : "max-w-2xl"} mx-auto px-4 pt-4 pb-10`}>
       <div className="flex items-center gap-3 mb-5">
         <Link to="/">
           <Button variant="ghost" size="icon" className="rounded-full">
@@ -51,6 +54,7 @@ export default function Admin() {
       <SlidingTabs className="mb-5" tabs={TABS} value={tab} onChange={setTab} />
 
       {tab === "dashboard" && <Dashboard />}
+      {tab === "live" && <AdminLive />}
       {tab === "users" && <Users myId={me.id} isSuperAdmin={SUPER_ADMIN_EMAILS.includes(String(me.email || "").toLowerCase())} />}
       {tab === "events" && <Events />}
       {tab === "reports" && <Reports />}

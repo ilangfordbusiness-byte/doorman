@@ -1623,6 +1623,18 @@ const integrations = {
 // service-role edge function that re-checks the admin role server-side.
 // ---------------------------------------------------------------------------
 const admin = {
+  // Admin > Live (src/components/admin/AdminLive.jsx), through the adminLive
+  // edge function: admins only, read-only.
+  live: {
+    async events(query = "") {
+      const { data } = await invokeEdge("adminLive", { action: "events", query });
+      return data?.events ?? [];
+    },
+    async snapshot(eventId) {
+      const { data } = await invokeEdge("adminLive", { action: "snapshot", event_id: eventId });
+      return data;
+    },
+  },
   async metrics() {
     const { data } = await rpc("admin_dashboard_metrics");
     return data;
