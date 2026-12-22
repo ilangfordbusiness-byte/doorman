@@ -8,11 +8,16 @@
 //   { title, body, url }                         dry run: counts, nothing sent
 //   { ..., only_email: "a@b.c", confirm: "send" } test: that one user's devices
 //   { ..., confirm: "send" }                     everyone with a device
+//   { ..., event_id: "<id>" }                    ...less people with a place on
+//                                                that event (invited, approved,
+//                                                checked in): "buy tickets" is
+//                                                not for people who have one
 //
 // Banned accounts are left out. People with no device (no iOS app, or
 // notifications off) cannot be reached by push at all.
 import { hasAutomationSecret, json, selectAll, serviceClient } from '../_shared/db.ts';
 import { pushConfigured, sendPushToUsers } from '../_shared/push.ts';
+import { usersWithoutEntry } from '../_shared/pushAudience.ts';
 
 const TITLE_MAX = 60;
 const BODY_MAX = 180;
@@ -28,6 +33,10 @@ Deno.serve(async (req) => {
     const url = String(input.url ?? '').trim();
     const onlyEmail = String(input.only_email ?? '').trim().toLowerCase();
     const send = input.confirm === 'send';
+    const eventId = String(input.event_id ?? '').trim();
+    if (eventId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(eventId)) {
+      return json({ error: 'event_id must be an event id' }, 400);
+    }
 
     if (!title || title.length > TITLE_MAX) return json({ error: `title is required, at most ${TITLE_MAX} characters` }, 400);
     if (!body || body.length > BODY_MAX) return json({ error: `body is required, at most ${BODY_MAX} characters` }, 400);
@@ -50,6 +59,12 @@ Deno.serve(async (req) => {
       profiles.push(...(data ?? []));
     }
     let allowed = profiles.filter((p) => !p.banned_at);
+    let alreadyGoing = 0;
+    if (eventId) {
+      const without = new Set(await usersWithoutEntry(svc, eventId));
+      alreadyGoing = allowed.filter((p) => !without.has(p.id)).length;
+      allowed = allowed.filter((p) => without.has(p.id));
+    }
     if (onlyEmail) allowed = allowed.filter((p) => String(p.email ?? '').toLowerCase() === onlyEmail);
     const allowedIds = new Set(allowed.map((p) => p.id));
     userIds = userIds.filter((id) => allowedIds.has(id));
@@ -59,6 +74,7 @@ Deno.serve(async (req) => {
       mode: send ? (onlyEmail ? 'test' : 'send') : 'dry_run',
       users: userIds.length,
       devices: deviceCount,
+      ...(eventId ? { event_id: eventId, already_going: alreadyGoing } : {}),
       configured: pushConfigured(),
       message: { title, body, url },
     };
