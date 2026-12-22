@@ -116,8 +116,12 @@ function titleCase(text) {
 // on Discover, without the next night (it has its own card). nights: upcoming
 // nights with friends or people I may know going, most friends first, then
 // soonest.
+// A night stays upcoming until 05:00 the morning after its date (the rule of
+// get_discover_feed), so a 23:00 start is still listed after midnight.
+export const NIGHT_ENDS_HOUR = 5;
 export function splitFeed(events = [], now = new Date()) {
-  const upcoming = events.filter((it) => (daysFromToday(it?.event?.date, now) ?? -1) >= 0);
+  const cutoff = new Date(new Date(now).getTime() - NIGHT_ENDS_HOUR * 36e5);
+  const upcoming = events.filter((it) => (daysFromToday(it?.event?.date, cutoff) ?? -1) >= 0);
   const next = upcoming.find((it) => it.holdsTicket) || null;
   const discover = upcoming.filter((it) => it.onDiscover);
   const listed = discover.filter((it) => it !== next);

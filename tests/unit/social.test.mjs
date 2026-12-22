@@ -88,3 +88,12 @@ test("timeAgo uses moment's fromNow wording", () => {
   assert.equal(timeAgo(new Date(now.getTime() + 5 * M).toISOString(), now), "a few seconds ago");
   assert.equal(timeAgo("not a date", now), "");
 });
+
+test("splitFeed: last night stays upcoming until 05:00", () => {
+  const lastNight = { event: { id: "n", date: "2026-12-21" }, onDiscover: true, holdsTicket: false };
+  const at = (h, m = 0) => new Date(2026, 11, 22, h, m);
+  assert.equal(splitFeed([lastNight], at(0, 15)).discover.length, 1);
+  assert.equal(splitFeed([lastNight], at(4, 59)).discover.length, 1);
+  assert.equal(splitFeed([lastNight], at(5, 0)).discover.length, 0);
+  assert.equal(splitFeed([lastNight], at(12)).discover.length, 0);
+});
