@@ -384,26 +384,29 @@ fallback and release times, end times), and `manageTicketCatalog` when a tier
 should be on sale as soon as it is saved. The new-tier push follows on its own,
 because it looks only at `sales_status = 'open'`.
 
-Ticket payments (migration `20261231120000`): `ticketWebhook` turns a paid
+Ticket payments (migrations `20261231120000`, `20261231130000`): `ticketWebhook` turns a paid
 checkout into tickets with one SQL call, `fulfil_ticket_order` (service-role
 only), which locks the order and, in one transaction, marks it paid, inserts one
 entry per seat and updates the tier, promo and promoter counters. A duplicate
 delivery waits on the lock and then finds the order paid. Only a session Stripe
 calls paid (`payment_status` `paid` or `no_payment_required`) is fulfilled;
-delayed payment methods get their tickets on
-`checkout.session.async_payment_succeeded`, and `async_payment_failed` cancels
-like `expired`. A payment for an order that was already cancelled (hold expired)
+delayed payment methods (bank debits) keep their seats for 14 days
+(`expires_at` moved on) and get their tickets on
+`checkout.session.async_payment_succeeded`; `async_payment_failed` cancels
+like `expired`. Both events must be on the Stripe webhook endpoint. A payment for an order that was already cancelled (hold expired)
 is honoured: tickets are issued and the seats taken again if free; into a full
-tier the tickets are still issued and the webhook logs `oversold`. The ticket
+tier the tickets are still issued, the order records `oversold_qty` and the
+webhook logs it. The ticket
 email and the Meta purchase run after Stripe gets its answer
 (`EdgeRuntime.waitUntil`). `createTicketCheckout` cancels the order (freeing its
 seats) on any failure after the hold, calls Stripe with a 15 s timeout and an
-`Idempotency-Key` of `checkout-<order id>`; unpaid holds are swept every minute.
+`Idempotency-Key` of `checkout-<order id>`; unpaid holds are swept every
+minute, five minutes after their deadline.
 `payPromoterCommissions` reserves before it pays: `reserve_promoter_payout`
 counts the commission as paid and creates the pending payout (with
 `promoter_shares`) together, the transfer carries `transfer_group = <payout
-id>`, a refused transfer is given back (`release_promoter_payout`), and an
-unknown outcome stays pending until the next run asks Stripe for the transfer
+id>`, a clear refusal (4xx with Stripe's error) is given back
+(`release_promoter_payout`), and any other outcome stays pending until the next run asks Stripe for the transfer
 group (`complete_promoter_payout` or release).
 
 All outbound email goes through `sendEmail` in `_shared/email.ts`, which fills

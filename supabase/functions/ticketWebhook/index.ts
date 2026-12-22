@@ -34,6 +34,9 @@ async function verifyStripeSignature(rawBody: string, sigHeader: string, secret:
   return sigs.includes(expected);
 }
 
+// How long seats stay held for a checkout paid by a delayed method.
+const ASYNC_HOLD_MS = 14 * 24 * 60 * 60 * 1000;
+
 // Paid, or nothing to pay (a checkout whose total is zero).
 // deno-lint-ignore no-explicit-any
 export function sessionIsPaid(session: any): boolean {
@@ -108,7 +111,15 @@ Deno.serve(async (req) => {
     // A completed checkout with a delayed payment method is not paid yet: its
     // tickets come with checkout.session.async_payment_succeeded.
     if (!sessionIsPaid(session)) {
-      console.log(`ticketWebhook: order ${orderId} completed but not paid yet (${session.payment_status})`);
+      // The buyer has committed (a bank debit takes days): keep their seats
+      // until the payment succeeds or fails, instead of letting the unpaid-hold
+      // sweep give them away after 30 minutes. 14 days covers the slowest
+      // methods; async_payment_failed frees them sooner.
+      const until = new Date(Date.now() + ASYNC_HOLD_MS).toISOString();
+      const { error } = await svc.from('ticket_orders')
+        .update({ expires_at: until }).eq('id', orderId).eq('status', 'pending');
+      if (error) throw new Error(`keep hold: ${error.message}`);
+      console.log(`ticketWebhook: order ${orderId} completed but not paid yet (${session.payment_status}); seats held until ${until}`);
       return json({ received: true });
     }
 
