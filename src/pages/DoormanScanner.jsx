@@ -265,6 +265,21 @@ export default function DoormanScanner({ doorLink = null }) {
     };
   }, [cameraEpoch]);
 
+  // Warm the check-in service when the scanner opens, and again when the
+  // phone comes back to it, so the first guest does not wait for the service
+  // to start. The answer is not used; an older server just says there is no
+  // QR data, which warms it all the same.
+  useEffect(() => {
+    const warm = () => {
+      send({ action: "ping" }, { signal: AbortSignal.timeout(8000) }).catch(() => {});
+    };
+    warm();
+    const onVisible = () => { if (document.visibilityState === "visible") warm(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+    // Once per scanner page.
+  }, []);
+
   // Timers of the speed overlay and the Undo chip end with the scanner.
   useEffect(() => () => {
     clearTimeout(flashTimer.current);
