@@ -25,7 +25,8 @@ function greeting() {
 function whenLabel(date) {
   if (!date) return "";
   const d = new Date(`${String(date).slice(0, 10)}T12:00:00`);
-  const today = new Date(); today.setHours(12, 0, 0, 0);
+  // Until 05:00 last night is still tonight (get_home_dashboard keeps it until then).
+  const today = new Date(Date.now() - 5 * 36e5); today.setHours(12, 0, 0, 0);
   const days = Math.round((d.getTime() - today.getTime()) / 864e5);
   if (days === 0) return "TONIGHT";
   if (days === 1) return "TOMORROW";
