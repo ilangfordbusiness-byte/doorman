@@ -1,0 +1,33 @@
+# DoorMan. Event pages, host and DJ profiles are public; everything that
+# belongs to one person (passes, invites, guestlist links, scanner links,
+# profiles, account pages) is kept out of search.
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /api/
+Disallow: /scan
+Disallow: /scanner
+Disallow: /pass/
+Disallow: /invite/
+Disallow: /g/
+Disallow: /u/
+Disallow: /business/
+Disallow: /door-lists
+Disallow: /promoter/
+Disallow: /profile
+Disallow: /friends
+Disallow: /host
+Disallow: /guest
+Disallow: /staff
+Disallow: /create-event
+Disallow: /reset-password
+Disallow: /auth/
+Disallow: /confirm-email
+Disallow: /unsubscribe
+Disallow: /event/*/checkout
+Disallow: /event/*/guestlist
+Disallow: /event/*/analytics
+Disallow: /event/*/promoters
+Disallow: /event/*/edit
+
+Sitemap: https://thedoorman.app/sitemap.xml
