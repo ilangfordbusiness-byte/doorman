@@ -95,6 +95,12 @@ src/
                      tabs' code once signed in. Uses the query objects the hooks
                      export (notificationsQuery, discoverFeedQuery, ...), so the
                      page finds the data in the cache
+    avatarLook.js    The initials avatar (no photo): two letters in one of 8 DoorMan
+                     colourways and 4 styles. `profiles.avatar_look` holds a person's
+                     pick ("<colourway>:<style>", the DB checks the list; keep the two in
+                     step); without one the look comes from their name. Avatar.jsx
+                     reads picks by email through profilePictureStore, only when the
+                     initials show. Businesses keep one letter. No imports (unit-tested).
     money.js         Price formatting for every page. Keep it free of the phone
                      library (~37 KB gzipped); the host's default currency, which
                      reads their phone's country, is in hostCurrency.js

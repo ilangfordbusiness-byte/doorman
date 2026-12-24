@@ -246,7 +246,7 @@ function NoTicketPreview({ people, goingCount, paid, myEmail, friends, sentSet, 
             <div className="flex -space-x-2">
               {people.map((p) => (
                 <span key={p.email} className="rounded-full border-2 border-card">
-                  <Avatar src={p.avatar_url} name={p.name || p.email} size="w-9 h-9" textClass="text-xs" />
+                  <Avatar src={p.avatar_url} name={p.name || p.email} email={p.email} size="w-9 h-9" textClass="text-xs" />
                 </span>
               ))}
             </div>

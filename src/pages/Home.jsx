@@ -76,7 +76,7 @@ function Faces({ friends, max = 3 }) {
   return (
     <div className="flex -space-x-2 flex-shrink-0">
       {friends.slice(0, max).map((f) => (
-        <Avatar key={f.email || f.name} src={f.picture} name={f.name || "?"} size="w-7 h-7" textClass="text-[10px]" className="border-2 border-black" />
+        <Avatar key={f.email || f.name} src={f.picture} name={f.name || "?"} email={f.email} size="w-7 h-7" textClass="text-[10px]" className="border-2 border-black" />
       ))}
     </div>
   );

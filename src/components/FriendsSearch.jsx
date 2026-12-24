@@ -112,7 +112,7 @@ export default function FriendsSearch({ me, friendEmails, sentSet, onSend, frien
           onClick={() => navigate(`/b/${b.id}`)}
           className="flex items-center gap-3 bg-secondary/40 rounded-xl px-4 py-3 border border-border/50 cursor-pointer hover:border-primary/30 transition-colors active:scale-[0.99]"
         >
-          <Avatar src={b.business_picture} name={b.business_name} size="w-10 h-10" textClass="text-sm" />
+          <Avatar kind="business" src={b.business_picture} name={b.business_name} size="w-10 h-10" textClass="text-sm" />
           <div className="flex-1 min-w-0">
             <p className="text-sm font-semibold truncate">{b.business_name}</p>
             <p className="text-[11px] text-muted-foreground flex items-center gap-1">
@@ -140,7 +140,7 @@ export default function FriendsSearch({ me, friendEmails, sentSet, onSend, frien
             onClick={() => setViewing(u)}
             className="flex items-center gap-3 bg-secondary/40 rounded-xl px-4 py-3 border border-border/50 cursor-pointer hover:border-primary/30 transition-colors active:scale-[0.99]"
           >
-            <Avatar src={u.profile_picture} name={u.full_name || u.email} size="w-10 h-10" textClass="text-sm" />
+            <Avatar src={u.profile_picture} name={u.full_name || u.email} email={u.email} size="w-10 h-10" textClass="text-sm" />
             <div className="flex-1 min-w-0">
               <p className="text-sm font-semibold truncate">{u.full_name}</p>
               <p className="text-[11px] text-muted-foreground">

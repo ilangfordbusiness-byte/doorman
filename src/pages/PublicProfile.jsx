@@ -106,7 +106,7 @@ export default function PublicProfile() {
         <div className="flex flex-col items-center text-center pt-3">
           <div className="relative w-[108px] h-[108px]">
             <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,hsl(270_90%_65%),hsl(320_90%_62%),hsl(190_90%_60%),hsl(270_90%_65%))] animate-[spin_6s_linear_infinite] motion-reduce:animate-none" />
-            <Avatar src={person.profile_picture} name={person.full_name} size="w-[100px] h-[100px]" textClass="text-[38px] font-heading font-bold text-white"
+            <Avatar src={person.profile_picture} name={person.full_name} look={person.avatar_look || ""} size="w-[100px] h-[100px]" textClass="text-[38px] font-heading font-bold text-white"
               className="absolute inset-1 border-[3px] border-background bg-[linear-gradient(140deg,hsl(270_70%_45%),hsl(320_70%_45%))]" enlargeable />
           </div>
           <h1 className="mt-3.5 font-heading font-bold text-[28px] leading-[1.1] tracking-tight break-words max-w-full">{person.full_name}</h1>

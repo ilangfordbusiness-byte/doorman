@@ -58,7 +58,7 @@ export default function AddPeople({ friends, myEmail, onList, busy, onAdd, onAdd
           const adding = busy(p.email);
           return (
             <div key={p.email} className="flex items-center gap-3 px-1 py-1.5">
-              <Avatar src={p.picture} name={p.name || "Guest"} size="w-9 h-9" textClass="text-xs" />
+              <Avatar src={p.picture} name={p.name || "Guest"} email={p.email} size="w-9 h-9" textClass="text-xs" />
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-medium truncate">{p.name || "No name"}</p>
                 {p.detail && <p className="text-xs text-muted-foreground truncate">{p.detail}</p>}

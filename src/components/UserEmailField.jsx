@@ -55,7 +55,7 @@ export default function UserEmailField({
               onMouseDown={(e) => { e.preventDefault(); setOpen(false); onPick(u.email); }}
               className="w-full flex items-center gap-2.5 px-3 py-2 hover:bg-secondary/70 text-left transition-colors"
             >
-              <Avatar src={u.profile_picture} name={u.full_name || u.email} size="w-8 h-8" textClass="text-xs" />
+              <Avatar src={u.profile_picture} name={u.full_name || u.email} email={u.email} size="w-8 h-8" textClass="text-xs" />
               <div className="min-w-0">
                 <p className="text-sm font-medium truncate">{u.full_name || u.email}</p>
                 <p className="text-[11px] text-muted-foreground truncate">{u.email}</p>

@@ -97,7 +97,7 @@ export default function BusinessInvite() {
       <div className="bg-card rounded-2xl border border-border p-6 text-center">
         <p className="text-[11px] tracking-[0.2em] uppercase text-muted-foreground mb-4">Team Invite</p>
         <div className="flex justify-center mb-3">
-          <Avatar src={business.business_picture} name={business.business_name} size="w-20 h-20" textClass="text-2xl" />
+          <Avatar kind="business" src={business.business_picture} name={business.business_name} size="w-20 h-20" textClass="text-2xl" />
         </div>
         <h1 className="font-heading font-bold text-xl">{business.business_name}</h1>
         {business.description ? (

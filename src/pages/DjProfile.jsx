@@ -133,7 +133,7 @@ export default function DjProfile() {
 
       {/* Header */}
       <div className="flex flex-col items-center text-center pt-2 pb-5">
-        <Avatar src={dj.profile_picture} name={dj.full_name} size="w-24 h-24" textClass="text-2xl" className="mb-3" enlargeable />
+        <Avatar src={dj.profile_picture} name={dj.full_name} email={dj.email} size="w-24 h-24" textClass="text-2xl" className="mb-3" enlargeable />
         <div className="flex items-center gap-1.5">
           <Disc3 className="w-4 h-4 text-primary" />
           <h1 className="font-heading font-bold text-xl">{dj.full_name || "DJ"}</h1>

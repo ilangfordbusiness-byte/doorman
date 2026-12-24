@@ -154,7 +154,7 @@ export function RecentRow({ item, onOpenProfile }) {
   const body = (
     <>
       <span className="relative shrink-0">
-        <Avatar src={actor.picture} name={actor.name || "?"} size="w-[42px] h-[42px]" textClass="text-[14px] font-bold text-white"
+        <Avatar src={actor.picture} name={actor.name || "?"} email={actor.email} size="w-[42px] h-[42px]" textClass="text-[14px] font-bold text-white"
           className="bg-[linear-gradient(140deg,hsl(270_70%_45%),hsl(320_70%_45%))]" />
         <span className={`absolute -bottom-0.5 -right-0.5 w-[18px] h-[18px] rounded-full grid place-items-center border-2 border-background text-white ${badgeBg}`}>
           <Badge className="w-2.5 h-2.5" />

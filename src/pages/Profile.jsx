@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeftRight, Ban, Building2, Camera, ChevronRight, Disc3, Ghost, Image as ImageIcon, Instagram,
-  ListChecks, LogOut, MapPin, Megaphone, Mic2, Pencil, Plus, Share, Shield, Ticket, UserPlus, UserRound, Users,
+  ListChecks, LogOut, MapPin, Megaphone, Mic2, Pencil, Plus, Share, Shield, Ticket, UserPlus, UserRound, Users, Palette,
 } from "lucide-react";
 import { api } from "@/api/data";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import PromoterList, { usePromoterAccount } from "../components/PromoterList";
 import BlockedUsersList, { useBlockedUsers } from "../components/BlockedUsersList";
 import ProfileSheet from "../components/profile/ProfileSheet";
 import EditProfileSheet from "../components/profile/EditProfileSheet";
+import AvatarLookSheet from "../components/profile/AvatarLookSheet";
 import DjProfileSheet from "../components/profile/DjProfileSheet";
 import NightCard from "../components/profile/NightCard";
 import { useCurrentUser } from "@/hooks/useCurrentUser";
@@ -197,7 +198,7 @@ export default function Profile() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const [sheet, setSheet] = useState(null); // "edit" | "dj" | "promoter" | "business" | "blocked" | "nights"
+  const [sheet, setSheet] = useState(null); // "edit" | "colours" | "dj" | "promoter" | "business" | "blocked" | "nights"
   const [showPhotoMenu, setShowPhotoMenu] = useState(false);
   const [pendingPhoto, setPendingPhoto] = useState(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -347,7 +348,7 @@ export default function Profile() {
         <div className="flex flex-col items-center text-center pt-1.5">
           <div className="relative w-[108px] h-[108px]" ref={photoMenuRef}>
             <div className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,hsl(270_90%_65%),hsl(320_90%_62%),hsl(190_90%_60%),hsl(270_90%_65%))] animate-[spin_6s_linear_infinite] motion-reduce:animate-none" />
-            <Avatar src={user.profile_picture} name={user.full_name} size="w-[100px] h-[100px]" textClass="text-[38px] font-heading font-bold text-white"
+            <Avatar src={user.profile_picture} name={user.full_name} look={user.avatar_look || ""} size="w-[100px] h-[100px]" textClass="text-[38px] font-heading font-bold text-white"
               className="absolute inset-1 border-[3px] border-background bg-[linear-gradient(140deg,hsl(270_70%_45%),hsl(320_70%_45%))]" enlargeable />
             <button type="button" aria-label="Change profile photo" aria-expanded={showPhotoMenu}
               onClick={() => setShowPhotoMenu((s) => !s)} disabled={uploadingPhoto}
@@ -363,6 +364,9 @@ export default function Profile() {
                 </button>
                 <button type="button" className="w-full px-3 py-2.5 text-sm hover:bg-secondary flex items-center gap-2" onClick={() => fileInputRef.current?.click()}>
                   <ImageIcon className="w-4 h-4 text-muted-foreground" /> Choose photo
+                </button>
+                <button type="button" className="w-full px-3 py-2.5 text-sm hover:bg-secondary flex items-center gap-2" onClick={() => { setShowPhotoMenu(false); setSheet("colours"); }}>
+                  <Palette className="w-4 h-4 text-muted-foreground" /> Profile colours
                 </button>
               </div>
             )}
@@ -469,7 +473,7 @@ export default function Profile() {
               <div className="flex">
                 {(friends.length ? friends.slice(0, 4) : [null, null, null]).map((f, i) => (
                   f ? (
-                    <Avatar key={f.email} src={f.picture} name={f.name} size="w-[34px] h-[34px]" textClass="text-[11px] font-bold text-white"
+                    <Avatar key={f.email} src={f.picture} name={f.name} email={f.email} size="w-[34px] h-[34px]" textClass="text-[11px] font-bold text-white"
                       className={`border-2 border-card bg-[linear-gradient(140deg,hsl(270_70%_45%),hsl(320_70%_45%))] ${i ? "-ml-2.5" : ""}`} />
                   ) : (
                     <span key={i} className={`w-[34px] h-[34px] rounded-full border-2 border-card bg-secondary animate-pulse motion-reduce:animate-none ${i ? "-ml-2.5" : ""}`} />
@@ -547,6 +551,7 @@ export default function Profile() {
 
       {/* Sheets */}
       <EditProfileSheet open={sheet === "edit"} onOpenChange={(o) => setSheet(o ? "edit" : null)} user={user} onSaved={savedUser} />
+      <AvatarLookSheet open={sheet === "colours"} onOpenChange={(o) => setSheet(o ? "colours" : null)} user={user} onSaved={savedUser} />
       <DjProfileSheet open={sheet === "dj"} onOpenChange={(o) => setSheet(o ? "dj" : null)} user={user} onSaved={savedUser} />
       <ProfileSheet open={sheet === "promoter"} onOpenChange={(o) => setSheet(o ? "promoter" : null)} title="Promoter"
         description="Hosts add you to their events as a promoter. Share your link and earn on every ticket it sells.">
@@ -560,7 +565,7 @@ export default function Profile() {
           {businessAccounts.map((b) => (
             <div key={b.id} className="flex items-center gap-3 bg-secondary/40 rounded-xl p-3 border border-border/50">
               <button type="button" onClick={() => navigate(`/business/${b.id}/edit`)} className="flex items-center gap-3 flex-1 min-w-0 text-left">
-                <Avatar src={b.business_picture} name={b.business_name} size="w-9 h-9" textClass="text-sm" />
+                <Avatar kind="business" src={b.business_picture} name={b.business_name} size="w-9 h-9" textClass="text-sm" />
                 <span className="flex-1 min-w-0">
                   <span className="block text-sm font-semibold truncate">{b.business_name}</span>
                   <span className="block text-[11px] text-muted-foreground truncate">{b.owner_id === user.id ? "Owner" : "Team member"} · Edit</span>

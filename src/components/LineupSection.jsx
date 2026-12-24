@@ -240,7 +240,7 @@ export default function LineupSection({ event, onUpdated }) {
                 <p className="px-3 pt-2 pb-1 text-[10px] text-muted-foreground uppercase tracking-wider">Link a DoorMan account (optional)</p>
                 {results.map((u) => (
                   <button key={u.email} onClick={() => pick(u)} className="w-full flex items-center gap-2 px-3 py-2 hover:bg-secondary/60 text-left">
-                    <Avatar src={u.profile_picture} name={u.full_name || u.email} size="w-7 h-7" textClass="text-[10px]" />
+                    <Avatar src={u.profile_picture} name={u.full_name || u.email} email={u.email} size="w-7 h-7" textClass="text-[10px]" />
                     <span className="text-sm truncate">{u.full_name || u.email}</span>
                     <span className="ml-auto text-[10px] text-primary">Link</span>
                   </button>

@@ -87,7 +87,7 @@ export default function EventChat({ eventId, user, canPost = false, hostIsBusine
             return (
               <div key={msg.id} className={`flex gap-2 ${isMe ? "flex-row-reverse" : "flex-row"}`}>
                 {asBusiness ? (
-                  <Avatar src={businessPicture} name={businessName} size="w-7 h-7" textClass="text-xs" />
+                  <Avatar kind="business" src={businessPicture} name={businessName} size="w-7 h-7" textClass="text-xs" />
                 ) : (
                   <UserAvatar email={msg.sender_email} fallbackSrc={msg.sender_picture} name={msg.sender_name || msg.sender_email} size="w-7 h-7" textClass="text-xs" />
                 )}

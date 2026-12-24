@@ -170,7 +170,7 @@ export default function PublicBusiness() {
               style={{ background: "conic-gradient(from 0deg, transparent 0 70%, #22d3ee 82%, #f0abfc 90%, #ffffff 94%, transparent 99%)" }}
             />
             <div className="relative rounded-full p-[3px] bg-background">
-              <Avatar src={biz.business_picture} name={biz.business_name} size="w-[112px] h-[112px]" textClass="text-3xl" enlargeable />
+              <Avatar kind="business" src={biz.business_picture} name={biz.business_name} size="w-[112px] h-[112px]" textClass="text-3xl" enlargeable />
             </div>
           </div>
         </div>

@@ -21,7 +21,7 @@ export default function GuestCard({ guest, onApprove, onDeny, onWaitlist, onChec
         disabled={!onViewProfile}
         className={`flex items-center gap-3 flex-1 min-w-0 text-left ${onViewProfile ? "cursor-pointer" : "cursor-default"}`}
       >
-        <Avatar src={picture} name={guest.guest_name || guest.guest_email} size="w-10 h-10" textClass="text-sm" />
+        <Avatar src={picture} name={guest.guest_name || guest.guest_email} email={guest.guest_email} size="w-10 h-10" textClass="text-sm" />
 
         <div className="flex-1 min-w-0">
           <p className="font-semibold text-sm text-foreground truncate">
