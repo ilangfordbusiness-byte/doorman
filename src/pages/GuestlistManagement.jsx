@@ -733,7 +733,7 @@ export default function GuestlistManagement() {
           <div className="flex -space-x-2 mt-2">
             {requests.slice(0, 6).map((g) => (
               <span key={g.id} className="rounded-full ring-2 ring-background">
-                <Avatar src={profiles?.[g.guest_email?.toLowerCase()]?.picture} name={g.guest_name || g.guest_email} size="w-7 h-7" textClass="text-[10px]" />
+                <Avatar src={profiles?.[g.guest_email?.toLowerCase()]?.picture} name={g.guest_name || g.guest_email} email={g.guest_email} size="w-7 h-7" textClass="text-[10px]" />
               </span>
             ))}
           </div>
@@ -1131,7 +1131,7 @@ function GuestRow({ guest: g, picture, selectMode, selected, busy, night, inAt, 
             {selected && <Check className="w-5 h-5" />}
           </span>
         ) : (
-          <Avatar src={picture} name={g.guest_name || g.guest_email} size="w-10 h-10" textClass="text-sm" />
+          <Avatar src={picture} name={g.guest_name || g.guest_email} email={g.guest_email} size="w-10 h-10" textClass="text-sm" />
         )}
         <div className="min-w-0">
           <p className="text-[15px] font-semibold truncate flex items-center gap-1.5">
@@ -1187,7 +1187,7 @@ function GuestCard({ g, picture, inAt, busy, plusOneAllowed, actions, onRun, onC
   return (
     <div className="max-w-lg mx-auto w-full px-4 pb-6 pt-1 max-h-[80vh] overflow-y-auto">
       <div className="flex items-center gap-3">
-        <Avatar src={picture} name={g.guest_name || g.guest_email} size="w-14 h-14" textClass="text-lg" />
+        <Avatar src={picture} name={g.guest_name || g.guest_email} email={g.guest_email} size="w-14 h-14" textClass="text-lg" />
         <div className="min-w-0 flex-1">
           <p className="font-heading font-bold text-xl truncate">{g.guest_name || "Guest"}</p>
           <p className={cn("text-xs flex items-center gap-1", line.cls)}><line.Icon className="w-3 h-3" /> {line.text}</p>

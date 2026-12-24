@@ -1327,6 +1327,37 @@ begin
   update public.profiles set full_name = 'Carol Door' where id = carol;
   perform pg_temp.ok('public profile: none for banned or nameless accounts');
 
+  -- ---- initials avatar look (20261231150000_profile_avatar_look.sql) ----
+  -- A person sets their own look; only the offered values are accepted;
+  -- nobody else can change it; signed-in users and the public profile read it.
+  perform pg_temp.impersonate(bob, 'bob@test.dev');
+  update public.profiles set avatar_look = 'sunset:neon' where id = bob;
+  begin
+    update public.profiles set avatar_look = 'sunset:sparkle' where id = bob;
+    raise exception 'FAIL: an unknown avatar look was saved';
+  exception when check_violation then null;
+  end;
+  update public.profiles set avatar_look = 'ice:glass' where id = alice;  -- not bob's row: no effect
+  perform pg_temp.impersonate(dave, 'dave@test.dev');
+  if (select avatar_look from public.profiles where id = bob) is distinct from 'sunset:neon' then
+    raise exception 'FAIL: a signed-in user cannot read another person''s avatar look';
+  end if;
+  execute 'reset role';
+  if (select avatar_look from public.profiles where id = alice) is not null then
+    raise exception 'FAIL: a user changed someone else''s avatar look';
+  end if;
+  perform pg_temp.go_anon();
+  if public.get_public_profile(bob) ->> 'avatar_look' is distinct from 'sunset:neon' then
+    raise exception 'FAIL: public profile is missing the avatar look';
+  end if;
+  execute 'reset role';
+  if has_column_privilege('anon', 'public.profiles', 'avatar_look', 'select')
+     or has_column_privilege('anon', 'public.profiles', 'avatar_look', 'update') then
+    raise exception 'FAIL: anon has a privilege on profiles.avatar_look';
+  end if;
+  update public.profiles set avatar_look = null where id = bob;
+  perform pg_temp.ok('avatar look: own row only, offered values only, readable by signed-in users and the public profile');
+
   -- ---- admins can read analytics data for events they don't manage ----
   -- (20261103120000_admin_read_analytics.sql widened these SELECT policies.)
   -- Seed one manager-only row in each analytics table on alice's event, keyed

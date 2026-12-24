@@ -1,14 +1,17 @@
 import { api } from "@/api/data";
 
-// Module-level cache of live profile pictures keyed by lowercased email.
-// Shared across all UserAvatar instances so each user's picture is fetched
-// at most once per session and stays current (read straight from the User
-// entity via getProfiles), instead of relying on denormalized snapshots that
-// go stale when the person later sets or changes their photo.
-const cache = new Map(); // email -> picture url ("" when fetched-but-empty)
+// Module-level cache of live profile details keyed by lowercased email: the
+// profile picture and the initials look (profiles.avatar_look). Shared across
+// all avatars so each user's details are fetched at most once per session and
+// stay current (read straight from the profile via getProfiles), instead of
+// relying on denormalized snapshots that go stale when the person later sets
+// or changes their photo or look.
+const cache = new Map(); // email -> { picture, look } ("" when fetched-but-empty)
 const subscribers = new Set();
 const queue = new Set();
 let scheduled = false;
+
+const EMPTY = { picture: "", look: "" };
 
 function notify() {
   subscribers.forEach((cb) => cb());
@@ -29,16 +32,16 @@ async function flush() {
   if (!emails.length) return;
   // Mark pending so we don't refetch the same email before the first
   // response arrives.
-  emails.forEach((e) => { if (!cache.has(e)) cache.set(e, ""); });
+  emails.forEach((e) => { if (!cache.has(e)) cache.set(e, EMPTY); });
   try {
     const res = await api.functions.invoke("getProfiles", { emails });
     const profiles = res.data?.profiles || {};
     for (const [email, p] of Object.entries(profiles)) {
-      cache.set(email, p.picture || "");
+      cache.set(email, { picture: p.picture || "", look: p.avatar_look || "" });
     }
     notify();
   } catch (e) {
-    // Leave entries as "" so we don't retry forever on hard failures.
+    // Leave entries empty so we don't retry forever on hard failures.
     notify();
   }
 }
@@ -54,7 +57,22 @@ export function requestPictures(emails) {
 
 export function getPicture(email) {
   if (!email) return "";
-  return cache.get(String(email).toLowerCase()) || "";
+  return cache.get(String(email).toLowerCase())?.picture || "";
+}
+
+// The person's chosen initials look, "" when they have not picked one (or it
+// has not loaded yet).
+export function getLook(email) {
+  if (!email) return "";
+  return cache.get(String(email).toLowerCase())?.look || "";
+}
+
+// After the signed-in person saves a new look, show it everywhere at once.
+export function setLook(email, look) {
+  if (!email) return;
+  const e = String(email).toLowerCase();
+  cache.set(e, { ...(cache.get(e) || EMPTY), look: look || "" });
+  notify();
 }
 
 export function subscribe(cb) {

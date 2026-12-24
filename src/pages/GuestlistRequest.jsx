@@ -332,7 +332,7 @@ export default function GuestlistRequest() {
             {step === "ask" && (
               <form onSubmit={(e) => { e.preventDefault(); send(); }} noValidate>
                 <div className="flex items-center gap-3">
-                  <Avatar src={user?.profile_picture} name={user?.full_name || user?.email} size="w-12 h-12" textClass="text-base" />
+                  <Avatar src={user?.profile_picture} name={user?.full_name || user?.email} look={user?.avatar_look || ""} size="w-12 h-12" textClass="text-base" />
                   <div className="min-w-0">
                     <p className="font-semibold truncate">{user?.full_name || "Your account"}</p>
                     <p className="text-xs text-white/60 truncate">{user?.email}</p>

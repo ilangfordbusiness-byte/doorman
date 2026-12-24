@@ -130,7 +130,7 @@ export default function PeopleYouMayKnow({ sentSet, onAdd, onOpen, busy = new Se
           return (
             <div key={u.id} className="flex items-center gap-3 px-3 py-2.5 [&+&]:border-t [&+&]:border-[hsl(240_10%_12%)]">
               <button type="button" onClick={() => onOpen?.(u)} className="flex items-center gap-3 flex-1 min-w-0 text-left">
-                <Avatar src={u.profile_picture} name={u.full_name} size="w-11 h-11" textClass="text-[15px] font-bold text-white"
+                <Avatar src={u.profile_picture} name={u.full_name} email={u.email} size="w-11 h-11" textClass="text-[15px] font-bold text-white"
                   className="bg-[linear-gradient(140deg,hsl(270_70%_45%),hsl(320_70%_45%))]" />
                 <span className="flex-1 min-w-0">
                   <span className="block text-[14.5px] font-semibold truncate">{u.full_name}</span>

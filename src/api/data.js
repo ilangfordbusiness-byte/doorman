@@ -1125,7 +1125,7 @@ const entities = Object.fromEntries(
 // Auth (old surface: me / updateMe / logout / redirectToLogin)
 // ---------------------------------------------------------------------------
 const PROFILE_COLS =
-  "id, email, full_name, phone, instagram, snapchat, location, bio, booking_email, music_link, genres, avatar_url, avatar_prompt_dismissed_at, role, stripe_onboarding_status, stripe_account_country, stripe_default_currency, active_business_id, created_at";
+  "id, email, full_name, phone, instagram, snapchat, location, bio, booking_email, music_link, genres, avatar_url, avatar_look, avatar_prompt_dismissed_at, role, stripe_onboarding_status, stripe_account_country, stripe_default_currency, active_business_id, created_at";
 
 function profileToUser(p) {
   return {
@@ -1141,6 +1141,7 @@ function profileToUser(p) {
     music_link: p.music_link,
     genres: p.genres,
     profile_picture: p.avatar_url,
+    avatar_look: p.avatar_look || "",
     avatar_prompt_dismissed_at: p.avatar_prompt_dismissed_at,
     role: p.role,
     stripe_onboarding_status: p.stripe_onboarding_status,
@@ -1220,9 +1221,11 @@ const auth = {
     const id = await uid();
     if (!id) throw new Error("Not authenticated");
     const patch = {};
-    for (const k of ["full_name", "phone", "instagram", "snapchat", "location", "bio", "booking_email", "music_link", "genres", "active_business_id", "avatar_prompt_dismissed_at"]) {
+    for (const k of ["full_name", "phone", "instagram", "snapchat", "location", "bio", "booking_email", "music_link", "genres", "active_business_id", "avatar_prompt_dismissed_at", "avatar_look"]) {
       if (k in fields) patch[k] = fields[k];
     }
+    // The initials look ("<colourway>:<style>", checked by the database); "" clears it.
+    if ("avatar_look" in patch) patch.avatar_look = String(patch.avatar_look ?? "").trim() || null;
     if (patch.active_business_id === "") patch.active_business_id = null;
     // Location is optional and clearable: store an empty value as null so the
     // DB length check (1..100 chars) doesn't reject a cleared field.
@@ -1556,16 +1559,20 @@ const functions = {
       case "getProfiles": {
         const emails = (body.emails ?? []).map((e) => String(e).toLowerCase());
         if (!emails.length) return { data: { profiles: {} } };
-        const { data, error } = await supabase
-          .from("profiles").select("email, full_name, avatar_url")
-          .in("email", emails);
-        throwOn(error);
+        // In pages of 100, so a long guestlist never makes a URL too long.
         const profiles = {};
-        for (const p of data ?? []) {
-          profiles[p.email.toLowerCase()] = {
-            name: p.full_name || "",
-            picture: p.avatar_url || "",
-          };
+        for (let i = 0; i < emails.length; i += 100) {
+          const { data, error } = await supabase
+            .from("profiles").select("email, full_name, avatar_url, avatar_look")
+            .in("email", emails.slice(i, i + 100));
+          throwOn(error);
+          for (const p of data ?? []) {
+            profiles[p.email.toLowerCase()] = {
+              name: p.full_name || "",
+              picture: p.avatar_url || "",
+              avatar_look: p.avatar_look || "",
+            };
+          }
         }
         return { data: { profiles } };
       }
@@ -1896,6 +1903,7 @@ const profiles = {
       id: data.id,
       full_name: data.name,
       profile_picture: data.avatar_url,
+      avatar_look: data.avatar_look || "",
       instagram: data.instagram,
       snapchat: data.snapchat,
       location: data.location,

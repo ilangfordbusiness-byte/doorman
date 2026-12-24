@@ -85,7 +85,7 @@ export function Faces({ people, max = 3, size = "sm" }) {
   return (
     <div className="flex shrink-0">
       {people.slice(0, max).map((p, i) => (
-        <Avatar key={p.email || p.name || i} src={p.picture} name={p.name || "?"} size={box}
+        <Avatar key={p.email || p.name || i} src={p.picture} name={p.name || "?"} email={p.email} size={box}
           textClass={`${text} font-bold text-white`}
           className={`border-2 border-card ${FACE_BG} ${i ? overlap : ""}`} />
       ))}

@@ -39,7 +39,7 @@ export default function BusinessMemberInvitesSection({ invites }) {
         {invites.map((inv) => (
           <div key={inv.business_id} className="bg-secondary/40 rounded-xl p-3 border border-border/50">
             <div className="flex items-center gap-2.5 mb-2.5">
-              <Avatar src={inv.business_picture} name={inv.business_name} size="w-8 h-8" textClass="text-xs" />
+              <Avatar kind="business" src={inv.business_picture} name={inv.business_name} size="w-8 h-8" textClass="text-xs" />
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-semibold truncate">{inv.business_name}</p>
                 <p className="text-[11px] text-muted-foreground truncate">Invited to help manage this business</p>

@@ -39,7 +39,7 @@ export default function AttendeeList({ attendees, myEmail, friends = [], sentSet
           onClick={() => setViewing(g)}
           className="w-full flex items-center gap-3 bg-secondary/40 rounded-xl px-3 py-2.5 border border-border/50 hover:border-primary/30 transition-colors active:scale-[0.99] text-left"
         >
-          <Avatar src={g.avatar_url} name={g.name || g.email} size="w-8 h-8" textClass="text-xs" />
+          <Avatar src={g.avatar_url} name={g.name || g.email} email={g.email} size="w-8 h-8" textClass="text-xs" />
           <div className="flex-1 min-w-0">
             <p className="text-sm font-medium truncate">{g.name || g.email}</p>
             {reasonLabel(g) ? (

@@ -60,7 +60,7 @@ export default function CreateBusinessDialog({ user, onClose }) {
 
         <div className="flex items-center gap-3 mb-4">
           <div className="relative">
-            <Avatar src={picture} name={name} size="w-16 h-16" textClass="text-2xl" />
+            <Avatar kind="business" src={picture} name={name} size="w-16 h-16" textClass="text-2xl" />
             <button className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-primary flex items-center justify-center border-2 border-card" onClick={() => fileRef.current?.click()}>
               <Camera className="w-3 h-3 text-white" />
             </button>

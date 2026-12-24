@@ -66,7 +66,7 @@ export default function HostProfileModal({ host, me, onClose, isBusiness = false
         </button>
         <div className="animate-float mx-auto mb-3 w-fit">
           {isBusiness ? (
-            <Avatar src={host.picture} name={host.name} size="w-20 h-20" textClass="text-2xl" enlargeable />
+            <Avatar kind="business" src={host.picture} name={host.name} size="w-20 h-20" textClass="text-2xl" enlargeable />
           ) : (
             <UserAvatar email={host.email} fallbackSrc={host.picture} name={host.name} size="w-20 h-20" textClass="text-2xl" enlargeable />
           )}

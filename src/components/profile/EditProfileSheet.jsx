@@ -79,7 +79,7 @@ export default function EditProfileSheet({ open, onOpenChange, user, onSaved }) 
   return (
     <ProfileSheet open={open} onOpenChange={onOpenChange} title="Edit profile" dismissible={!saving}>
       <form onSubmit={save} noValidate>
-        <ProfilePass name={name} instagram={instagram} picture={user?.profile_picture} />
+        <ProfilePass name={name} instagram={instagram} picture={user?.profile_picture} look={user?.avatar_look || ""} />
 
         <FloatField id="edit-name" label="Name (hosts see this on the guestlist)" className="mt-4 mb-2.5"
           autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />

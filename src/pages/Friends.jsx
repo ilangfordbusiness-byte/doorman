@@ -145,7 +145,7 @@ function RequestRow({ req, actions, onOpen }) {
   return (
     <div className="flex items-center gap-3 px-3 py-2.5 [&+&]:border-t [&+&]:border-[hsl(240_10%_12%)]">
       <button type="button" onClick={() => onOpen(req)} className="flex items-center gap-3 flex-1 min-w-0 text-left">
-        <Avatar src={req.sender_picture} name={req.sender_name || req.sender_email} size="w-11 h-11"
+        <Avatar src={req.sender_picture} name={req.sender_name || req.sender_email} email={req.sender_email} size="w-11 h-11"
           textClass="text-[15px] font-bold text-white" className={AVATAR_BG} />
         <span className="flex-1 min-w-0">
           <span className="block text-[14.5px] font-semibold truncate">{req.sender_name || req.sender_email}</span>
@@ -266,7 +266,7 @@ function RequestsTab({ requests, sent, actions, onOpenRequest, onFindPeople }) {
           <div className={`${CARD} overflow-hidden`}>
             {sent.map((r) => (
               <div key={r.id} className="flex items-center gap-3 px-3 py-2.5 [&+&]:border-t [&+&]:border-[hsl(240_10%_12%)]">
-                <Avatar src={r.receiver_picture} name={r.receiver_name || r.receiver_email} size="w-11 h-11"
+                <Avatar src={r.receiver_picture} name={r.receiver_name || r.receiver_email} email={r.receiver_email} size="w-11 h-11"
                   textClass="text-[15px] font-bold text-white" className={AVATAR_BG} />
                 <span className="flex-1 min-w-0">
                   <span className="block text-[14.5px] font-semibold truncate">{r.receiver_name || r.receiver_email}</span>
@@ -308,7 +308,7 @@ function FriendsTab({ loading, friends, events, onOpen, onFindPeople, onShare })
           return (
             <button key={f.email} type="button" onClick={() => onOpen(f)}
               className="w-full flex items-center gap-3 px-3 py-2.5 text-left [&+&]:border-t [&+&]:border-[hsl(240_10%_12%)] active:bg-secondary/40">
-              <Avatar src={f.picture} name={f.name || f.email} size="w-11 h-11" textClass="text-[15px] font-bold text-white" className={AVATAR_BG} />
+              <Avatar src={f.picture} name={f.name || f.email} email={f.email} size="w-11 h-11" textClass="text-[15px] font-bold text-white" className={AVATAR_BG} />
               <span className="flex-1 min-w-0">
                 <span className="block text-[14.5px] font-semibold truncate">{f.name || f.email}</span>
                 <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground mt-0.5 min-w-0">

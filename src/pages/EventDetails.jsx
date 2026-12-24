@@ -576,7 +576,7 @@ export default function EventDetails() {
               className="flex items-center gap-2 group"
             >
               {event.host_is_business ? (
-                <Avatar src={event.host_picture} name={event.host_name} size="w-7 h-7" textClass="text-[10px]" />
+                <Avatar kind="business" src={event.host_picture} name={event.host_name} size="w-7 h-7" textClass="text-[10px]" />
               ) : (
                 <UserAvatar email={event.host_email} fallbackSrc={event.host_picture} name={event.host_name} size="w-7 h-7" textClass="text-[10px]" />
               )}

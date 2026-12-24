@@ -35,7 +35,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
   const { toast } = useToast();
   const { connected: personalConnected, active: personalActive } = useStripeStatus();
   const { connected: businessConnected, active: businessActive } = useBusinessStripeStatus(business?.id);
-  const me = /** @type {{ phone?: string, stripe_default_currency?: string, full_name?: string, profile_picture?: string } | undefined} */ (useCurrentUser().data);
+  const me = /** @type {{ phone?: string, stripe_default_currency?: string, full_name?: string, profile_picture?: string, avatar_look?: string } | undefined} */ (useCurrentUser().data);
   const stripeConnected = business ? businessConnected : personalConnected;
   // Selling tickets requires payouts-enabled onboarding, not just a connected
   // account — the server enforces the same rule at tier creation and checkout.
@@ -331,7 +331,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
           className="w-full bg-transparent outline-none font-heading font-bold !text-[30px] leading-tight placeholder:text-foreground/25" />
         {hostName && (
           <div className="mt-1 text-[13px] text-muted-foreground flex items-center gap-1.5">
-            <Avatar src={hostPicture} name={hostName} size="w-5 h-5" textClass="text-[9px]" /> Hosted by {hostName}
+            <Avatar kind={business ? "business" : "person"} look={business ? undefined : me?.avatar_look || ""} src={hostPicture} name={hostName} size="w-5 h-5" textClass="text-[9px]" /> Hosted by {hostName}
           </div>
         )}
       </div>

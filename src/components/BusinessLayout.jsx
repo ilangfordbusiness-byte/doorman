@@ -19,7 +19,7 @@ export default function BusinessLayout() {
     <div className="min-h-screen bg-background">
       <div className="sticky top-[env(safe-area-inset-top)] z-40 bg-background/80 backdrop-blur-xl border-b border-border">
         <div className="max-w-lg mx-auto px-4 py-3 flex items-center gap-3">
-          <Avatar src={business.business_picture} name={business.business_name} size="w-9 h-9" textClass="text-sm" />
+          <Avatar kind="business" src={business.business_picture} name={business.business_name} size="w-9 h-9" textClass="text-sm" />
           <div className="flex-1 min-w-0">
             <p className="font-heading font-bold text-sm truncate">{business.business_name}</p>
             <p className="text-[10px] text-primary uppercase tracking-widest font-mono">Business Account</p>

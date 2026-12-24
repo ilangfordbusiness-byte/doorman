@@ -97,7 +97,7 @@ export default function SuggestionProfile({ user, myEmail, myFriends, sent, onSe
             {/* Identity */}
             <div className="flex items-center gap-4">
               <div className="flex-shrink-0 animate-float">
-                <Avatar src={user.profile_picture} name={user.full_name} size="w-20 h-20" rounded="rounded-2xl" textClass="text-3xl" enlargeable />
+                <Avatar src={user.profile_picture} name={user.full_name} email={user.email} size="w-20 h-20" rounded="rounded-2xl" textClass="text-3xl" enlargeable />
               </div>
               <div className="flex-1 min-w-0">
                 <h3 className="font-heading font-bold text-xl leading-tight">{user.full_name}</h3>
@@ -114,7 +114,7 @@ export default function SuggestionProfile({ user, myEmail, myFriends, sent, onSe
                 <div className="flex flex-wrap gap-2">
                   {mutualFriends.map((mf) => (
                     <div key={mf.email} className="flex items-center gap-2 bg-secondary/50 rounded-full px-3 py-1.5 border border-border/50">
-                      <Avatar src={mf.picture} name={mf.name} size="w-5 h-5" textClass="text-[9px]" />
+                      <Avatar src={mf.picture} name={mf.name} email={mf.email} size="w-5 h-5" textClass="text-[9px]" />
                       <span className="text-xs font-medium">{mf.name}</span>
                     </div>
                   ))}
