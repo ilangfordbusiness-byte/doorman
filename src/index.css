@@ -148,6 +148,16 @@
   .screen-fill {
     min-height: 100%;
   }
+  /* Computer (lg and wider): the side menu (DesktopNav) replaces the bottom
+     tab bar. Layout sets this class; the page is padded by --side-nav, and
+     bars fixed to the bottom of a page start after it
+     (left-[var(--side-nav,0px)]). Not set on phones, tablets or in business
+     mode, where the variable falls back to 0. */
+  @media (min-width: 1024px) {
+    .side-nav-shell {
+      --side-nav: 248px;
+    }
+  }
   /* In the app, hold the height without the keyboard (--app-h, set in
      native.js) so the page does not jump when the keyboard opens. */
   html.native .screen-fill {

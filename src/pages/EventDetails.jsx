@@ -483,7 +483,7 @@ export default function EventDetails() {
       bar = { kicker: "Free", price: "Free entry", action: { label: event.is_public ? "Join" : "Request to join", onClick: scrollToJoin } };
     }
   }
-  const barBottom = user?.active_business_id ? "bottom-0" : "bottom-[calc(52px+env(safe-area-inset-bottom))]";
+  const barBottom = user?.active_business_id ? "bottom-0" : "bottom-[calc(52px+env(safe-area-inset-bottom))] lg:bottom-0";
 
   function addToCalendar() {
     const url = `${getLinkDomain()}/event/${id}`;
@@ -514,39 +514,43 @@ export default function EventDetails() {
     : null;
 
   return (
-    <div className={`max-w-lg mx-auto ${signedOut ? "pb-28" : bar ? "pb-32" : "pb-8"}`}>
-      {/* Cover: blurred backdrop + the poster, near full width, in its own shape */}
-      <div className="relative">
-        <div className="absolute inset-x-0 top-0 h-[460px] overflow-hidden pointer-events-none"
-          style={{ WebkitMaskImage: "linear-gradient(to bottom, #000 55%, transparent)", maskImage: "linear-gradient(to bottom, #000 55%, transparent)" }}>
-          {coverImg
-            ? <img src={coverImg} alt="" className="absolute inset-0 w-full h-full object-cover animate-drift motion-reduce:animate-none [filter:blur(30px)_saturate(1.5)]" />
-            : <div className="absolute inset-0 [filter:blur(30px)]" style={coverStyle || undefined} />}
-          <div className="absolute inset-0 bg-black/40" />
-        </div>
-        <div className="relative flex items-center justify-between px-4 pt-4">
-          {signedOut ? <SignedOutTopBar extra={shareButton} /> : (
-            <>
-              <Button variant="ghost" size="icon" className="rounded-full bg-black/35 backdrop-blur-md border border-white/15 text-white" onClick={() => navigate(-1)} aria-label="Back">
-                <ArrowLeft className="w-5 h-5" />
-              </Button>
-              {shareButton}
-            </>
-          )}
-        </div>
-        <div className="relative px-3 pt-3">
-          {coverImg ? (
-            <img src={coverImg} alt={event.title} className="w-full h-auto rounded-[24px] shadow-[0_30px_60px_-20px_rgba(0,0,0,.9)] border border-white/10" />
-          ) : (
-            <div className="w-full aspect-square rounded-[24px] shadow-[0_30px_60px_-20px_rgba(0,0,0,.9)] border border-white/10 flex items-end p-6"
-              style={coverStyle || undefined}>
-              <p className="font-heading font-bold text-3xl text-white drop-shadow-lg">{event.title}</p>
-            </div>
-          )}
-        </div>
+    <div className={`relative max-w-lg mx-auto lg:max-w-[1180px] lg:px-10 ${signedOut ? "pb-28" : bar ? "pb-32" : "pb-8"}`}>
+      {/* Blurred poster behind the page. On a phone it fades out under the
+          cover; on a computer it fills the window behind both columns and
+          stays put while the page scrolls. */}
+      <div className="absolute inset-x-0 top-0 h-[460px] overflow-hidden pointer-events-none lg:fixed lg:inset-y-0 lg:left-[var(--side-nav,0px)] lg:h-auto"
+        style={{ WebkitMaskImage: "linear-gradient(to bottom, #000 55%, transparent)", maskImage: "linear-gradient(to bottom, #000 55%, transparent)" }}>
+        {coverImg
+          ? <img src={coverImg} alt="" className="absolute inset-0 w-full h-full object-cover animate-drift motion-reduce:animate-none [filter:blur(30px)_saturate(1.5)] lg:[filter:blur(60px)_saturate(1.6)] lg:scale-110" />
+          : <div className="absolute inset-0 [filter:blur(30px)] lg:[filter:blur(60px)]" style={coverStyle || undefined} />}
+        <div className="absolute inset-0 bg-black/40 lg:bg-black/55" />
+      </div>
+      <div className="relative flex items-center justify-between px-4 pt-4 lg:px-0 lg:pt-6">
+        {signedOut ? <SignedOutTopBar extra={shareButton} /> : (
+          <>
+            <Button variant="ghost" size="icon" className="rounded-full bg-black/35 backdrop-blur-md border border-white/15 text-white" onClick={() => navigate(-1)} aria-label="Back">
+              <ArrowLeft className="w-5 h-5" />
+            </Button>
+            {shareButton}
+          </>
+        )}
       </div>
 
-      <div className="px-4 pt-5 relative z-10 space-y-5">
+      {/* Phone: one column. Computer: the poster on the left, held in view
+          while the details on the right scroll. */}
+      <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] lg:gap-14 lg:items-start lg:pt-6">
+      <div className="relative px-3 pt-3 lg:px-0 lg:pt-0 lg:sticky lg:top-6">
+        {coverImg ? (
+          <img src={coverImg} alt={event.title} className="block w-full h-auto rounded-[24px] shadow-[0_30px_60px_-20px_rgba(0,0,0,.9)] border border-white/10 lg:w-auto lg:min-w-[60%] lg:max-w-full lg:max-h-[calc(100vh-7.5rem)] lg:object-contain lg:mx-auto lg:rounded-[28px] lg:shadow-[0_40px_90px_-24px_rgba(0,0,0,.95)]" />
+        ) : (
+          <div className="w-full aspect-square rounded-[24px] shadow-[0_30px_60px_-20px_rgba(0,0,0,.9)] border border-white/10 flex items-end p-6 lg:rounded-[28px] lg:p-8 lg:max-h-[calc(100vh-7.5rem)]"
+            style={coverStyle || undefined}>
+            <p className="font-heading font-bold text-3xl lg:text-5xl text-white drop-shadow-lg">{event.title}</p>
+          </div>
+        )}
+      </div>
+
+      <div className="px-4 pt-5 relative z-10 space-y-5 lg:px-0 lg:pt-0 lg:space-y-6">
         {/* Title */}
         <div className="px-1">
           {(chip || event.status !== "published") && (
@@ -555,7 +559,7 @@ export default function EventDetails() {
               {chip && <span className={`text-[11px] font-bold uppercase tracking-wider border rounded-full px-2 py-0.5 ${chip.c}`}>{chip.l}</span>}
             </div>
           )}
-          <h1 className="font-heading font-bold text-[32px] leading-[1.05] tracking-tight"><ShimmerText>{event.title}</ShimmerText></h1>
+          <h1 className="font-heading font-bold text-[32px] leading-[1.05] tracking-tight lg:text-[52px] lg:leading-[1] lg:tracking-[-0.03em]"><ShimmerText>{event.title}</ShimmerText></h1>
           {hostBlocked && (
             <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2">
               <p className="text-xs text-muted-foreground">You blocked this host. Their events and messages are hidden.</p>
@@ -792,7 +796,7 @@ export default function EventDetails() {
 
         {/* Managers previewing the public page: a way back to the host view. */}
         {canManage && (
-          <div className="sticky bottom-[calc(64px+env(safe-area-inset-bottom))] z-30 flex justify-center pointer-events-none">
+          <div className="sticky bottom-[calc(64px+env(safe-area-inset-bottom))] lg:bottom-6 z-30 flex justify-center pointer-events-none">
             <button type="button" onClick={() => { setGuestView(false); window.scrollTo(0, 0); }}
               className="pointer-events-auto inline-flex items-center gap-2 h-11 px-5 rounded-full bg-foreground text-background text-sm font-semibold shadow-xl shadow-black/50">
               <ArrowLeft className="w-4 h-4" /> Back to host view
@@ -800,12 +804,14 @@ export default function EventDetails() {
           </div>
         )}
       </div>
+      </div>
 
-      {/* Pinned next step for signed-in guests */}
+      {/* Pinned next step for signed-in guests. On a computer it sits under
+          the details column, not across the poster. */}
       {bar && (
-        <div className={`fixed inset-x-0 ${barBottom} z-30 pointer-events-none`}>
-          <div className="max-w-lg mx-auto px-4 pt-6 pb-3 bg-gradient-to-t from-background via-background/95 to-transparent">
-            <div className="pointer-events-auto flex items-center gap-3 rounded-2xl bg-card/95 border border-white/10 backdrop-blur p-2 pl-4 shadow-2xl shadow-black/60">
+        <div className={`fixed inset-x-0 left-[var(--side-nav,0px)] ${barBottom} z-30 pointer-events-none`}>
+          <div className="max-w-lg mx-auto px-4 pt-6 pb-3 bg-gradient-to-t from-background via-background/95 to-transparent lg:max-w-[1180px] lg:px-10 lg:pb-6 lg:bg-none">
+            <div className="pointer-events-auto flex items-center gap-3 rounded-2xl bg-card/95 border border-white/10 backdrop-blur p-2 pl-4 shadow-2xl shadow-black/60 lg:ml-auto lg:w-[calc(50%-28px)]">
               <div className="flex-1 min-w-0">
                 {bar.kicker ? (
                   <>
@@ -835,7 +841,7 @@ export default function EventDetails() {
       )}
 
       {signedOut && (
-        <SignupBar picture={event.host_picture} name={event.host_name}
+        <SignupBar wide picture={event.host_picture} name={event.host_name}
           title={allSoldOut ? "Don't miss the next one" : event.is_paid ? "Get tickets on DoorMan" : "Join this event on DoorMan"} />
       )}
       {showHostModal && (

@@ -61,22 +61,22 @@ export default function Friends() {
       : "Your friends' nights, all in one place";
 
   return (
-    <div className="relative max-w-lg mx-auto pb-8">
+    <div className="relative max-w-lg mx-auto pb-8 lg:max-w-[1180px] lg:px-10 lg:pt-6 lg:pb-16">
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[480px] overflow-hidden" aria-hidden="true">
         <div className="absolute w-[420px] h-[420px] -top-[160px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.4),transparent_65%)] animate-blob motion-reduce:animate-none" />
         <div className="absolute w-[380px] h-[380px] top-[40px] -right-[200px] rounded-full bg-[radial-gradient(circle,hsl(320_90%_62%/0.24),transparent_65%)] animate-blob-reverse motion-reduce:animate-none" />
       </div>
-      <div className="relative px-[18px]">
+      <div className="relative px-[18px] lg:px-0">
         <PageHeader title="Activity" sub={sub}>
           <IconButton label={searchOpen ? "Close search" : "Find people"} onClick={() => setSearchOpen((o) => !o)}>
             {searchOpen ? <X className="w-[18px] h-[18px]" /> : <Search className="w-[18px] h-[18px]" />}
           </IconButton>
-          <Link to="/" aria-label="Home" className="w-[42px] h-[42px] rounded-full grid place-items-center bg-secondary/80 border border-border active:scale-95 transition-transform">
+          <Link to="/" aria-label="Home" className="w-[42px] h-[42px] rounded-full grid place-items-center bg-secondary/80 border border-border active:scale-95 transition-transform lg:hidden">
             <Home className="w-[18px] h-[18px]" />
           </Link>
         </PageHeader>
 
-        <SegTabs className="mt-4" value={tab} onChange={setTab}
+        <SegTabs className="mt-4 lg:mt-6 lg:max-w-[440px]" value={tab} onChange={setTab}
           tabs={[
             { id: "activity", label: "Activity" },
             { id: "requests", label: "Requests", badge: requests.length },
@@ -84,7 +84,7 @@ export default function Friends() {
           ]} />
 
         {searchOpen && (
-          <div className="mt-4">
+          <div className="mt-4 lg:max-w-3xl">
             <Suspense fallback={null}>
               <FriendsSearch me={fd?.me} friendEmails={new Set(friends.map((f) => f.email))} friends={friends}
                 sentSet={sentSet} onSend={actions.sendRequest} />
@@ -173,7 +173,9 @@ function ActivityTab({ loading, friends, requests, sentSet, feed, actions, doorL
   const people = { sentSet, onAdd: actions.sendRequest, onOpen: onOpenPerson, busy: actions.busy };
 
   return (
-    <>
+    // Computer: nights on the left, people on the right.
+    <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-10 lg:items-start">
+      <div className="min-w-0">
       <DoorListInvitesSection invites={doorListInvites} className="mt-5" />
 
       {requests.length > 0 && (
@@ -203,7 +205,11 @@ function ActivityTab({ loading, friends, requests, sentSet, feed, actions, doorL
           <SectionHead title="Nights coming up"
             aside={<span className="text-[13px] text-muted-foreground">{featured.friends?.length ? "with your friends" : "with people you may know"}</span>} />
           <FeaturedNight item={featured} />
-          {more.length > 0 && <div className="space-y-2.5 mt-2.5">{more.map((it) => <EventRow key={it.event.id} item={it} showPrice={false} />)}</div>}
+          {more.length > 0 && (
+            <div className="space-y-2.5 mt-2.5 lg:space-y-0 lg:grid lg:grid-cols-2 xl:grid-cols-3 lg:gap-5 lg:mt-5">
+              {more.map((it) => <EventRow tile key={it.event.id} item={it} showPrice={false} />)}
+            </div>
+          )}
         </section>
       ) : friends.length > 0 && !feed.isLoading ? (
         <section className="mt-7">
@@ -212,10 +218,13 @@ function ActivityTab({ loading, friends, requests, sentSet, feed, actions, doorL
         </section>
       ) : null}
 
-      <PeopleYouMayKnow {...people} title="People you may know" className="mt-7" />
+      </div>
 
-      <Recent onOpenProfile={onOpenFriend} />
-    </>
+      <div className="min-w-0 lg:sticky lg:top-6">
+        <PeopleYouMayKnow {...people} title="People you may know" className="mt-7" />
+        <Recent onOpenProfile={onOpenFriend} />
+      </div>
+    </div>
   );
 }
 
@@ -249,7 +258,7 @@ function Recent({ onOpenProfile }) {
 // ---------------------------------------------------------------------------
 function RequestsTab({ requests, sent, actions, onOpenRequest, onFindPeople }) {
   return (
-    <>
+    <div className="lg:max-w-3xl">
       <section className="mt-6">
         <SectionHead title="Waiting for you" count={requests.length} />
         {requests.length ? (
@@ -281,7 +290,7 @@ function RequestsTab({ requests, sent, actions, onOpenRequest, onFindPeople }) {
           </div>
         </section>
       )}
-    </>
+    </div>
   );
 }
 
@@ -301,7 +310,7 @@ function FriendsTab({ loading, friends, events, onOpen, onFindPeople, onShare })
   }
   const sorted = [...friends].sort((a, b) => String(a.name || a.email).localeCompare(String(b.name || b.email)));
   return (
-    <section className="mt-6">
+    <section className="mt-6 lg:max-w-3xl">
       <div className={`${CARD} overflow-hidden`}>
         {sorted.map((f) => {
           const ev = next.get(String(f.email || "").toLowerCase());

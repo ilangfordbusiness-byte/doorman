@@ -511,7 +511,7 @@ export default function EditEvent() {
 
       {/* Save bar: shown only when something on the page has changed. Tiers
           and promo codes save on their own. */}
-      <div className={`fixed bottom-0 inset-x-0 z-40 transition-transform duration-200 ${dirty || saving ? "translate-y-0" : "translate-y-[140%]"}`}>
+      <div className={`fixed bottom-0 inset-x-0 left-[var(--side-nav,0px)] z-40 transition-transform duration-200 ${dirty || saving ? "translate-y-0" : "translate-y-[140%]"}`}>
         <div className="max-w-lg mx-auto px-4 pb-[calc(16px+env(safe-area-inset-bottom))]">
           <div className="flex items-center gap-2 rounded-2xl border border-border bg-card/95 backdrop-blur p-2 pl-4 shadow-2xl">
             <p className="flex-1 text-sm flex items-center gap-2">

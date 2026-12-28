@@ -14,7 +14,7 @@ export function NextNightCard({ item, moreCount = 0, onSeeAll }) {
   const mayKnow = item.mayKnow || [];
   const when = tonight ? e.venue_name : [dayLabel(e.date), time12(e.start_time), e.venue_name].filter(Boolean).join(" · ");
   return (
-    <div className="mt-4">
+    <div className="mt-4 lg:max-w-[760px]">
       <div className={`relative rounded-[24px] p-[1.5px] ${tonight
         ? "bg-[linear-gradient(140deg,hsl(160_70%_50%),hsl(190_90%_60%)_45%,hsl(270_90%_65%))] shadow-[0_0_34px_-6px_hsl(160_70%_50%/0.55)]"
         : "bg-[linear-gradient(140deg,hsl(270_90%_65%),hsl(320_90%_62%)_55%,hsl(190_90%_60%))] shadow-[0_0_34px_-8px_hsl(270_90%_65%/0.6)]"}`}>
@@ -77,7 +77,7 @@ export function FeaturedNight({ item }) {
   const cta = item.holdsTicket ? "You're going" : e.is_paid ? "Get tickets" : "See the night";
   const CtaIcon = item.holdsTicket ? Check : Ticket;
   return (
-    <Link to={`/event/${e.id}`} className="block relative h-[340px] rounded-[24px] overflow-hidden border border-border active:scale-[0.99] transition-transform">
+    <Link to={`/event/${e.id}`} className="block relative h-[340px] lg:h-[440px] rounded-[24px] overflow-hidden border border-border active:scale-[0.99] transition-transform lg:hover:border-[hsl(270_90%_65%/0.45)]">
       <Poster event={e} className="!absolute inset-0" />
       <div className="absolute inset-0 bg-[linear-gradient(180deg,rgb(0_0_0/0.05)_0%,rgb(0_0_0/0.4)_22%,rgb(5_5_10/0.9)_44%,rgb(5_5_10/0.98)_62%)]" />
       <div className="absolute inset-x-0 bottom-0 p-4">
@@ -90,7 +90,7 @@ export function FeaturedNight({ item }) {
             )}
           </p>
         </div>
-        <h3 className="font-heading font-bold text-[24px] leading-[1.1] mt-3 line-clamp-2 break-words">{e.title}</h3>
+        <h3 className="font-heading font-bold text-[24px] leading-[1.1] mt-3 line-clamp-2 break-words lg:text-[34px]">{e.title}</h3>
         <p className="text-[13px] text-[hsl(240_10%_78%)] mt-1 truncate">
           {[dayLabel(e.date), time12(e.start_time), e.venue_name].filter(Boolean).join(" · ")}
         </p>

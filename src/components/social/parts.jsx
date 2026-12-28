@@ -9,6 +9,9 @@ import { friendsLine, mayKnowLine, shortDate, daysFromToday } from "@/lib/social
 
 export const GRAD_BTN = "bg-[linear-gradient(120deg,hsl(270_90%_65%),hsl(300_85%_62%)_60%,hsl(320_90%_62%))] text-white";
 export const CARD = "rounded-[20px] bg-card/80 border border-border";
+// A list of EventRows given `tile`: one column on a phone, a grid of poster
+// tiles on a computer (lg and wider).
+export const TILE_GRID = "space-y-2.5 lg:space-y-0 lg:grid lg:grid-cols-3 xl:grid-cols-4 lg:gap-5";
 const FACE_BG = "bg-[linear-gradient(140deg,hsl(270_70%_45%),hsl(320_70%_45%))]";
 
 // The page title row: big heading, a line under it, icon buttons on the right.
@@ -16,8 +19,8 @@ export function PageHeader({ title, sub, children = null }) {
   return (
     <div className="flex items-end justify-between gap-3 pt-4">
       <div className="min-w-0">
-        <h1 className="font-heading font-bold text-[30px] leading-none tracking-tight">{title}</h1>
-        {sub ? <p className="text-[13px] text-muted-foreground mt-2 truncate">{sub}</p> : null}
+        <h1 className="font-heading font-bold text-[30px] leading-none tracking-tight lg:text-[44px] lg:tracking-[-0.03em]">{title}</h1>
+        {sub ? <p className="text-[13px] text-muted-foreground mt-2 truncate lg:text-[15px] lg:mt-3">{sub}</p> : null}
       </div>
       {children ? <div className="flex gap-2 shrink-0">{children}</div> : null}
     </div>
@@ -124,7 +127,9 @@ export function whenLine(event) {
 
 // One night as a row: poster, date, name, venue, who's going, price.
 // item: a get_discover_feed entry ({ event, friends, mayKnow, ... }).
-export function EventRow({ item, tag = null, showPrice = true, className = "" }) {
+// tile: on a computer (lg) the row turns into a poster tile, for lists laid
+// out with TILE_GRID. Phones always get the row.
+export function EventRow({ item, tag = null, showPrice = true, className = "", tile = false }) {
   const e = item.event;
   const tonight = daysFromToday(e.date) === 0;
   const price = showPrice ? priceLabel(item) : null;
@@ -132,8 +137,9 @@ export function EventRow({ item, tag = null, showPrice = true, className = "" })
   const mayKnow = item.mayKnow || [];
   return (
     <Link to={`/event/${e.id}`}
-      className={`flex gap-3.5 p-2.5 ${CARD} bg-[hsl(240_15%_5%/0.85)] active:scale-[0.99] transition-transform ${className}`}>
-      <Poster event={e} className="w-24 h-[120px] rounded-[13px] shrink-0 border border-white/10">
+      className={`flex gap-3.5 p-2.5 ${CARD} bg-[hsl(240_15%_5%/0.85)] active:scale-[0.99] transition-[transform,box-shadow,border-color] duration-300 ${
+        tile ? "lg:flex-col lg:gap-0 lg:p-0 lg:overflow-hidden lg:rounded-[24px] lg:hover:-translate-y-1 lg:hover:border-[hsl(270_90%_65%/0.45)] lg:hover:shadow-[0_24px_60px_-24px_hsl(270_90%_60%/0.65)]" : ""} ${className}`}>
+      <Poster event={e} className={`w-24 h-[120px] rounded-[13px] shrink-0 border border-white/10 ${tile ? "lg:w-full lg:h-auto lg:aspect-[4/5] lg:rounded-none lg:border-0 lg:border-b" : ""}`}>
         {tag && (
           <span className={`absolute left-1.5 right-1.5 bottom-1.5 text-center text-[9.5px] font-bold py-[3px] rounded-full ${
             tag === "Your ticket" || tag === "Checked in" ? "bg-[hsl(160_70%_45%)] text-[#03110b]" : "bg-black/70 text-white border border-white/15 backdrop-blur"}`}>
@@ -141,11 +147,11 @@ export function EventRow({ item, tag = null, showPrice = true, className = "" })
           </span>
         )}
       </Poster>
-      <div className="flex-1 min-w-0 flex flex-col pt-0.5 pr-0.5">
+      <div className={`flex-1 min-w-0 flex flex-col pt-0.5 pr-0.5 ${tile ? "lg:p-4 lg:pt-3.5" : ""}`}>
         <span className={`text-[11px] font-bold tracking-[0.08em] uppercase ${tonight ? "text-[hsl(160_70%_55%)]" : "text-[hsl(270_90%_78%)]"}`}>
           {whenLine(e)}
         </span>
-        <h3 className="text-[15.5px] font-bold leading-tight mt-1 line-clamp-2 break-words">{e.title}</h3>
+        <h3 className={`text-[15.5px] font-bold leading-tight mt-1 line-clamp-2 break-words ${tile ? "lg:text-[18px] lg:font-heading" : ""}`}>{e.title}</h3>
         {e.venue_name && <span className="text-[12.5px] text-muted-foreground mt-0.5 truncate">{e.venue_name}</span>}
         {(friends.length > 0 || mayKnow.length > 0) && (
           <div className="flex flex-col gap-1 mt-2">
@@ -191,7 +197,7 @@ export function SlimNote({ icon: Icon, text, action = null, onAction = undefined
 // A centred card for empty states: ring icon, title, text, buttons.
 export function HeroCard({ icon: Icon, title, text, children = null }) {
   return (
-    <div className="mt-4 rounded-[24px] border border-border p-6 text-center bg-[radial-gradient(circle_at_50%_0%,hsl(270_90%_65%/0.18),transparent_70%),hsl(240_15%_5%/0.85)]">
+    <div className="mt-4 lg:max-w-2xl rounded-[24px] border border-border p-6 text-center bg-[radial-gradient(circle_at_50%_0%,hsl(270_90%_65%/0.18),transparent_70%),hsl(240_15%_5%/0.85)]">
       <div className="w-[74px] h-[74px] mx-auto rounded-full p-[3px] bg-[conic-gradient(from_200deg,hsl(270_90%_65%),hsl(320_90%_62%),hsl(190_90%_60%),hsl(270_90%_65%))]">
         <div className="w-full h-full rounded-full bg-[hsl(240_15%_5%)] grid place-items-center text-[hsl(270_90%_80%)]">
           <Icon className="w-7 h-7" />

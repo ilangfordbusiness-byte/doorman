@@ -15,12 +15,12 @@ export default function BottomNav() {
   const { data: notifs } = useNotifications();
   const counts = notifs?.counts ?? {};
 
-  // Hide on full-screen pages
+  // Hide on full-screen pages. On a computer (lg) DesktopNav takes its place.
   const hidden = ["/scanner", "/pass/"].some((p) => location.pathname.startsWith(p));
   if (hidden) return null;
 
   return (
-    <nav className="fixed bottom-0 left-0 right-0 z-50">
+    <nav className="fixed bottom-0 left-0 right-0 z-50 lg:hidden">
       {/* Glow line at top */}
       <div className="h-px w-full" style={{ background: "linear-gradient(90deg, transparent, hsl(270 90% 65% / 0.5), hsl(180 100% 50% / 0.4), transparent)" }} />
       {/* The home-indicator inset is padded inside the blurred background so

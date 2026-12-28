@@ -120,7 +120,7 @@ export default function Home() {
   const accountBadge = (c.coHost || 0) + (c.businessInvite || 0);
 
   return (
-    <div className="relative min-h-screen max-w-lg mx-auto pb-10 overflow-x-hidden">
+    <div className="relative min-h-screen max-w-lg mx-auto pb-10 overflow-x-hidden lg:max-w-[1180px] lg:px-10 lg:pt-6 lg:pb-16">
       {/* Soft drifting glow behind the page */}
       <div aria-hidden className="pointer-events-none absolute -top-24 -left-20 w-[420px] h-[420px] rounded-full opacity-50 animate-drift motion-reduce:animate-none"
         style={{ background: "radial-gradient(closest-side, rgba(139,92,246,.45), transparent)" }} />
@@ -128,16 +128,18 @@ export default function Home() {
         style={{ background: "radial-gradient(closest-side, rgba(34,211,238,.35), transparent)" }} />
 
       {/* Greeting */}
-      <div className="relative flex items-center justify-between px-5 pt-8">
+      <div className="relative flex items-center justify-between px-5 pt-8 lg:px-0">
         <div className="min-w-0">
-          <p className="text-[13px] text-muted-foreground">{greeting()}</p>
-          <h1 className="font-heading font-bold text-[34px] leading-none tracking-tight truncate">{firstName}</h1>
+          <p className="text-[13px] text-muted-foreground lg:text-[15px]">{greeting()}</p>
+          <h1 className="font-heading font-bold text-[34px] leading-none tracking-tight truncate lg:text-[56px] lg:tracking-[-0.03em] lg:mt-1">{firstName}</h1>
         </div>
         <DoorManMark />
       </div>
 
+      {/* Computer: your next night on the left, everything else beside it. */}
+      <div className="lg:grid lg:grid-cols-[minmax(0,440px)_minmax(0,1fr)] lg:gap-10 lg:items-start lg:mt-8">
       {/* Your next night out */}
-      <div className="relative px-4 mt-6">
+      <div className="relative px-4 mt-6 lg:px-0 lg:mt-0">
         <p className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground mb-2.5 px-1 flex items-center gap-1.5">
           {event && isHosting ? "You're hosting" : !event && suggested?.event ? (
             <><Sparkles className="w-3.5 h-3.5 text-amber-300" /> Picked for you</>
@@ -162,8 +164,9 @@ export default function Home() {
         )}
       </div>
 
+      <div className="min-w-0">
       {/* Four big doors */}
-      <div className="relative px-4 mt-4 grid grid-cols-2 gap-3">
+      <div className="relative px-4 mt-4 grid grid-cols-2 gap-3 lg:px-0 lg:mt-[30px] lg:gap-4">
         <BigTile to="/guest?tab=discover" icon={Compass} title="Find a party" sub="What's on near you" bg="from-amber-400 to-orange-600" />
         <BigTile to="/create-event" icon={Plus} title="Host an event" sub="Takes a minute" bg="from-violet-500 to-indigo-700" />
         <BigTile to="/friends" icon={Heart} title="Friends" sub="Activity & requests" bg="from-pink-500 to-rose-600" badge={c.friendRequests} badgeTone="text-rose-600" />
@@ -171,7 +174,7 @@ export default function Home() {
       </div>
 
       {/* Needs you */}
-      <div className="relative px-4 mt-7">
+      <div className="relative px-4 mt-7 lg:px-0 lg:mt-8">
         <p className="text-xs font-bold uppercase tracking-[0.18em] text-muted-foreground mb-2.5 px-1">Needs you</p>
         {needs.length ? (
           <div className="rounded-[20px] bg-secondary/40 border border-border/60 divide-y divide-border/60">
@@ -195,6 +198,8 @@ export default function Home() {
             </div>
           </div>
         )}
+      </div>
+      </div>
       </div>
     </div>
   );
@@ -287,7 +292,7 @@ function SuggestedCard({ suggested }) {
 
 function BigTile({ to, icon: Icon, title, sub, bg, badge = 0, badgeTone = "" }) {
   return (
-    <Link to={to} className={`relative rounded-[22px] overflow-hidden h-[120px] p-4 flex flex-col justify-between bg-gradient-to-br ${bg} text-white active:scale-[0.98] transition-transform shadow-lg shadow-black/30`}>
+    <Link to={to} className={`relative rounded-[22px] overflow-hidden h-[120px] p-4 flex flex-col justify-between bg-gradient-to-br ${bg} text-white active:scale-[0.98] transition-transform shadow-lg shadow-black/30 lg:h-[168px] lg:p-5 lg:rounded-[26px] lg:hover:-translate-y-1 lg:duration-300`}>
       <Icon className="w-[26px] h-[26px]" strokeWidth={2.2} />
       {badge > 0 && (
         <span className={`absolute top-3.5 right-3.5 min-w-6 h-6 px-1.5 rounded-full bg-white text-xs font-bold grid place-items-center ${badgeTone}`}>

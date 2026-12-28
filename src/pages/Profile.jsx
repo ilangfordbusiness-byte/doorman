@@ -328,22 +328,26 @@ export default function Profile() {
   const chip = "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-secondary border border-border text-[13px] font-medium max-w-full";
 
   return (
-    <div className="relative max-w-lg mx-auto pb-8">
+    <div className="relative max-w-lg mx-auto pb-8 lg:max-w-[1180px] lg:px-10 lg:pt-6 lg:pb-16">
       {/* Background glows, clipped to the page width */}
       <div className="pointer-events-none absolute inset-x-0 top-0 h-[520px] overflow-hidden" aria-hidden="true">
         <div className="absolute w-[420px] h-[420px] -top-[150px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.45),transparent_65%)] animate-blob motion-reduce:animate-none" />
         <div className="absolute w-[380px] h-[380px] top-[60px] -right-[200px] rounded-full bg-[radial-gradient(circle,hsl(320_90%_62%/0.28),transparent_65%)] animate-blob-reverse motion-reduce:animate-none" />
       </div>
 
-      <div className="relative px-[18px]">
+      <div className="relative px-[18px] lg:px-0">
         <div className="flex items-center justify-between pt-4 pb-3 px-0.5">
-          <h1 className="font-heading font-bold text-[26px] tracking-tight">Profile</h1>
+          <h1 className="font-heading font-bold text-[26px] tracking-tight lg:text-[44px] lg:tracking-[-0.03em]">Profile</h1>
           <button type="button" onClick={handleShare} aria-label="Share my profile"
             className="w-[38px] h-[38px] rounded-xl grid place-items-center bg-secondary/80 border border-border active:scale-95 transition-transform">
             <Share className="w-[18px] h-[18px]" />
           </button>
         </div>
 
+        {/* Computer: who you are on the left, held in view; everything else
+            on the right. Phone: one column, in this order. */}
+        <div className="lg:grid lg:grid-cols-[360px_minmax(0,1fr)] lg:gap-12 lg:items-start lg:mt-4">
+        <div className="lg:sticky lg:top-6 lg:rounded-[28px] lg:border lg:border-border lg:bg-card/50 lg:backdrop-blur lg:p-7 lg:pb-6">
         {/* Identity */}
         <div className="flex flex-col items-center text-center pt-1.5">
           <div className="relative w-[108px] h-[108px]" ref={photoMenuRef}>
@@ -424,8 +428,13 @@ export default function Profile() {
           ))}
         </div>
 
+        </div>
+
+        {/* The -26px cancels the top margin of whichever section comes
+            first (the invites when there are any, else Your nights). */}
+        <div className="min-w-0 lg:-mt-[26px]">
         {/* Invites waiting for an answer */}
-        <div className="mt-5 empty:hidden">
+        <div className="mt-5 empty:hidden lg:mt-[26px]">
           <CoHostInvitesSection invites={notifs?.coHostInvites ?? []} />
           <BusinessMemberInvitesSection invites={notifs?.businessInvites ?? []} />
           <DoorListInvitesSection invites={notifs?.doorListInvites} />
@@ -451,7 +460,7 @@ export default function Profile() {
               <button type="button" onClick={() => nightsQuery.refetch()} className="mt-2 text-sm font-semibold text-[hsl(270_90%_75%)]">Try again</button>
             </div>
           ) : nights.length ? (
-            <div className="flex gap-2.5 overflow-x-auto -mx-[18px] px-[18px] scroll-px-[18px] pb-1 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex gap-2.5 overflow-x-auto -mx-[18px] px-[18px] scroll-px-[18px] pb-1 snap-x snap-mandatory [scrollbar-width:none] [&::-webkit-scrollbar]:hidden lg:grid lg:grid-cols-4 xl:grid-cols-5 lg:gap-4 lg:overflow-visible lg:mx-0 lg:px-0">
               {nights.slice(0, STRIP_MAX).map((n) => <NightCard key={n.event.id} night={n} />)}
             </div>
           ) : (
@@ -547,6 +556,8 @@ export default function Profile() {
           {appVersion && <p className="mt-3.5 text-[10.5px] text-[hsl(240_8%_30%)]">DoorMan {appVersion}</p>}
           <PushStatusLine />
         </footer>
+        </div>
+        </div>
       </div>
 
       {/* Sheets */}
