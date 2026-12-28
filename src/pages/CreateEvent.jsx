@@ -255,7 +255,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
   const hostPicture = business ? business.business_picture : me?.profile_picture;
   const close = onClose || (() => navigate(-1));
   // The pinned bar sits above the bottom nav (personal) or the screen edge (business).
-  const barBottom = business ? "bottom-0" : "bottom-[calc(52px+env(safe-area-inset-bottom))]";
+  const barBottom = business ? "bottom-0" : "bottom-[calc(52px+env(safe-area-inset-bottom))] lg:bottom-0";
 
   const EXTRAS = [
     { k: "dress_code", label: "Dress code", placeholder: "e.g. All white" },
@@ -550,7 +550,7 @@ export default function CreateEvent({ business = null, onClose = undefined }) {
       </div>
 
       {/* Publish, pinned to the bottom */}
-      <div className={`fixed inset-x-0 ${barBottom} z-30 pointer-events-none`}>
+      <div className={`fixed inset-x-0 left-[var(--side-nav,0px)] ${barBottom} z-30 pointer-events-none`}>
         <div className="max-w-lg mx-auto px-4 pt-6 pb-4 bg-gradient-to-t from-background via-background/95 to-transparent pointer-events-auto">
           {error && <p className="text-xs text-destructive font-medium text-center mb-2">{error}</p>}
           <Button onClick={() => handleSubmit("published")} disabled={saving || !ready}

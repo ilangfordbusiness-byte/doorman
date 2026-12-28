@@ -49,8 +49,12 @@ const CARD_GLASS =
 const BTN = "w-full h-[54px] rounded-2xl font-semibold text-[16px] flex items-center justify-center gap-2.5 transition-transform active:scale-[0.98] disabled:opacity-60 disabled:active:scale-100";
 const BTN_MAIN = `${BTN} text-white bg-[linear-gradient(135deg,hsl(270_90%_65%),hsl(295_85%_60%))] shadow-[0_0_0_1px_hsl(270_90%_75%/0.3),0_10px_30px_-8px_hsl(270_90%_60%/0.7)] animate-cta-glow motion-reduce:animate-none`;
 const BTN_DARK = `${BTN} bg-secondary border border-[hsl(240_10%_16%)]`;
-// The glows' clip box: as wide as the window and centred on the column.
-const GLOW_CLIP = "pointer-events-none absolute inset-y-0 left-1/2 w-screen -translate-x-1/2 overflow-hidden";
+// The glows' clip box: as wide as the window and centred on the column. On a
+// computer it is pinned to the window instead: the column is off-centre there,
+// and a box wider than the window would let a focused field scroll the page
+// sideways. GLOW_BOX then puts the glows over the form half.
+const GLOW_CLIP = "pointer-events-none absolute inset-y-0 left-1/2 w-screen -translate-x-1/2 overflow-hidden lg:fixed lg:inset-0 lg:w-auto lg:translate-x-0";
+const GLOW_BOX = "relative mx-auto max-w-[430px] h-full lg:mx-0 lg:ml-[60%]";
 const GRADIENT_TEXT = "bg-[linear-gradient(90deg,#c4a1ff,hsl(270_90%_65%)_40%,hsl(320_90%_62%))] bg-clip-text text-transparent";
 
 // Poster wall on the welcome screen: covers of DoorMan events (past ones too,
@@ -74,7 +78,7 @@ const GRADIENTS = [
   "conic-gradient(from 200deg at 60% 40%, #f472b6, #8b5cf6, #38bdf8, #f472b6)",
 ];
 
-function PosterRow({ order, gradientOffset, className }) {
+function PosterRow({ order, gradientOffset, className, big = false }) {
   // A cover, then a gradient, for each cover in `order`; the whole run twice so
   // the -50% scroll loops without a seam.
   const one = order.flatMap((c, j) => [
@@ -87,7 +91,7 @@ function PosterRow({ order, gradientOffset, className }) {
         one.map((p) => (
           <div
             key={`${copy}-${p.key}`}
-            className="relative w-[120px] h-[160px] shrink-0 rounded-2xl overflow-hidden border border-white/[0.08] bg-cover bg-center bg-secondary after:absolute after:inset-0 after:bg-[linear-gradient(180deg,transparent_50%,rgb(0_0_0/0.55))]"
+            className={`relative ${big ? "w-[176px] h-[232px] rounded-[22px]" : "w-[120px] h-[160px] rounded-2xl"} shrink-0 overflow-hidden border border-white/[0.08] bg-cover bg-center bg-secondary after:absolute after:inset-0 after:bg-[linear-gradient(180deg,transparent_50%,rgb(0_0_0/0.55))]`}
             style={{ backgroundImage: p.image }}
           />
         )),
@@ -95,6 +99,87 @@ function PosterRow({ order, gradientOffset, className }) {
     </div>
   );
 }
+
+// Two example cards that show the social side of DoorMan, floating over the
+// posters. Illustrations, not data.
+function FriendsGoingCard() {
+  return (
+    <div className={`flex items-center gap-[11px] px-[13px] py-[11px] rounded-[18px] ${CARD_GLASS} animate-float motion-reduce:animate-none`}>
+      <div className="flex">
+        {[
+          ["JS", "from-[#f472b6] to-[#a855f7]"],
+          ["MK", "from-[#38bdf8] to-[#6366f1]"],
+          ["AL", "from-[#fbbf24] to-[#f43f5e]"],
+        ].map(([t, g], i) => (
+          <span key={t} className={`w-[30px] h-[30px] rounded-full grid place-items-center font-heading font-bold text-[11px] text-white bg-gradient-to-br ${g} border-2 border-[hsl(240_15%_8%)] ${i ? "-ml-[9px]" : ""}`}>
+            {t}
+          </span>
+        ))}
+        <span className={`w-[30px] h-[30px] -ml-[9px] rounded-full grid place-items-center font-heading font-bold text-[10.5px] bg-secondary ${MUTED} border-2 border-[hsl(240_15%_8%)]`}>+9</span>
+      </div>
+      <div className="text-left">
+        <p className="text-[14px] font-semibold leading-tight text-foreground">12 friends going</p>
+        <p className={`text-[12px] ${MUTED}`}>Clapham Grand · Saturday</p>
+      </div>
+    </div>
+  );
+}
+
+function TicketSentCard() {
+  return (
+    <div className={`flex items-center gap-[11px] px-[13px] py-[11px] rounded-[18px] ${CARD_GLASS} animate-float [animation-duration:4.6s] [animation-delay:-1.5s] motion-reduce:animate-none`}>
+      <div className="w-[38px] h-[38px] rounded-[10px] bg-white grid place-items-center shrink-0">
+        <QrGlyph size={22} />
+      </div>
+      <div className="text-left">
+        <p className="text-[11.5px] font-semibold text-[#f0abfc] mb-px">🎟 Sam sent you a ticket</p>
+        <p className="text-[14px] font-semibold leading-tight text-foreground">Re-freshers White Party</p>
+        <p className={`text-[12px] ${MUTED}`}>Tap to add to your passes</p>
+      </div>
+    </div>
+  );
+}
+
+// Computer (lg and wider): the left half of every sign-in screen. The poster
+// wall of the phone's welcome screen, grown to fill the height, with the two
+// cards floating over it. The form sits in the right half (LG_COLUMN).
+function DesktopWall({ cards = true }) {
+  return (
+    <div className="hidden lg:block fixed inset-y-0 left-0 w-[58%] overflow-hidden" aria-hidden="true">
+      {/* Masked, not painted over: the posters fade to see-through towards the
+          form, so the glows behind the form carry on across with no seam. */}
+      <div className="absolute -left-40 -right-40 top-1/2 -translate-y-1/2 -rotate-[8deg] flex flex-col gap-4 [-webkit-mask-image:linear-gradient(90deg,#000_45%,transparent_78%)] [mask-image:linear-gradient(90deg,#000_45%,transparent_78%)]">
+        <PosterRow big order={[0, 1, 2, 3, 4, 5]} gradientOffset={0} className="animate-marquee" />
+        <PosterRow big order={[4, 5, 3, 0, 2, 1]} gradientOffset={3} className="animate-marquee-reverse" />
+        <PosterRow big order={[2, 0, 5, 1, 3, 4]} gradientOffset={1} className="animate-marquee [animation-duration:52s]" />
+        <PosterRow big order={[3, 4, 1, 5, 0, 2]} gradientOffset={4} className="animate-marquee-reverse [animation-duration:44s]" />
+        <PosterRow big order={[1, 3, 0, 4, 5, 2]} gradientOffset={2} className="animate-marquee [animation-duration:40s]" />
+      </div>
+      {/* Darken towards the form, the top and the bottom, so the posters sink
+          into the page instead of stopping at a line. */}
+      <div className="absolute inset-0 bg-[linear-gradient(90deg,rgb(5_5_8/0.1)_0%,rgb(5_5_8/0.3)_60%,transparent_100%)]" />
+      <div className="absolute inset-0 bg-[linear-gradient(180deg,rgb(5_5_8/0.85)_0%,transparent_22%,transparent_70%,rgb(5_5_8/0.9)_100%)]" />
+      <div className="absolute w-[620px] h-[620px] -top-[220px] -left-[200px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.4),transparent_65%)] animate-blob motion-reduce:animate-none" />
+      <div className="absolute w-[560px] h-[560px] -bottom-[200px] right-[5%] rounded-full bg-[radial-gradient(circle,hsl(320_90%_62%/0.28),transparent_65%)] animate-blob-reverse motion-reduce:animate-none" />
+
+      <div className="absolute top-0 inset-x-0 flex items-center gap-3 px-12 py-10">
+        <img src="/logo-256.png" alt="" className="w-[52px] h-[52px] object-contain drop-shadow-[0_2px_12px_rgb(0_0_0/0.6)]" />
+        <span className="font-heading font-bold text-[34px] tracking-[-0.02em] text-foreground [text-shadow:0_2px_14px_rgb(0_0_0/0.6)]">DoorMan</span>
+      </div>
+      {cards && (
+        <>
+          <div className="absolute top-[30%] left-[11%] -rotate-3 scale-[1.3] origin-top-left"><FriendsGoingCard /></div>
+          <div className="absolute bottom-[22%] right-[22%] rotate-[2.5deg] scale-[1.3] origin-bottom-right"><TicketSentCard /></div>
+        </>
+      )}
+    </div>
+  );
+}
+
+// The form column. Phone: the whole screen, 430 px at most. Computer: the
+// right half, the form centred in it at the same width.
+const COLUMN = "screen-fill relative w-full max-w-[430px] mx-auto flex flex-col lg:max-w-none lg:w-auto lg:ml-[52%] lg:mr-0 lg:justify-center";
+const LG_FORM = "lg:w-full lg:max-w-[430px] lg:mx-auto lg:flex-none lg:py-12";
 
 function QrGlyph({ size }) {
   return (
@@ -273,19 +358,20 @@ export default function Login() {
   if (view === "root") {
     return (
       <div className="fixed inset-0 overflow-y-auto overflow-x-hidden bg-background screen-scroll">
-        <div className="screen-fill relative w-full max-w-[430px] mx-auto flex flex-col">
+        <DesktopWall />
+        <div className={COLUMN}>
           {/* Glows: plain radial gradients (cheaper than a CSS blur on phones).
               Placed around the column but clipped to the window, not the
               column: on a laptop the column is narrower than the window and a
               glow cut at its edge shows as a straight line. */}
           <div className={GLOW_CLIP} aria-hidden="true">
-            <div className="relative mx-auto max-w-[430px] h-full">
+            <div className={GLOW_BOX}>
               <div className="absolute w-[420px] h-[420px] -top-[130px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.5),transparent_65%)] animate-blob motion-reduce:animate-none" />
               <div className="absolute w-[380px] h-[380px] top-[70px] -right-[190px] rounded-full bg-[radial-gradient(circle,hsl(320_90%_62%/0.32),transparent_65%)] animate-blob-reverse motion-reduce:animate-none" />
             </div>
           </div>
 
-          <div className="relative h-[285px] shrink-0 overflow-hidden">
+          <div className="relative h-[285px] shrink-0 overflow-hidden lg:hidden">
             {/* Wider than a phone, the column has edges: the posters fade out
                 into them (a mask, so the glows behind still show). */}
             <div className="absolute inset-0 sm:[-webkit-mask-image:linear-gradient(90deg,transparent,#000_80px,#000_calc(100%_-_80px),transparent)] sm:[mask-image:linear-gradient(90deg,transparent,#000_80px,#000_calc(100%_-_80px),transparent)]">
@@ -306,49 +392,23 @@ export default function Login() {
 
             {/* Two example cards that show the social side. Illustrations, not data. */}
             <div className="absolute z-[3] top-[88px] left-[18px] -rotate-3" aria-hidden="true">
-              <div className={`flex items-center gap-[11px] px-[13px] py-[11px] rounded-[18px] ${CARD_GLASS} animate-float motion-reduce:animate-none`}>
-                <div className="flex">
-                  {[
-                    ["JS", "from-[#f472b6] to-[#a855f7]"],
-                    ["MK", "from-[#38bdf8] to-[#6366f1]"],
-                    ["AL", "from-[#fbbf24] to-[#f43f5e]"],
-                  ].map(([t, g], i) => (
-                    <span key={t} className={`w-[30px] h-[30px] rounded-full grid place-items-center font-heading font-bold text-[11px] text-white bg-gradient-to-br ${g} border-2 border-[hsl(240_15%_8%)] ${i ? "-ml-[9px]" : ""}`}>
-                      {t}
-                    </span>
-                  ))}
-                  <span className={`w-[30px] h-[30px] -ml-[9px] rounded-full grid place-items-center font-heading font-bold text-[10.5px] bg-secondary ${MUTED} border-2 border-[hsl(240_15%_8%)]`}>+9</span>
-                </div>
-                <div className="text-left">
-                  <p className="text-[14px] font-semibold leading-tight text-foreground">12 friends going</p>
-                  <p className={`text-[12px] ${MUTED}`}>Clapham Grand · Saturday</p>
-                </div>
-              </div>
+              <FriendsGoingCard />
             </div>
             <div className="absolute z-[3] bottom-3 right-4 rotate-[2.5deg]" aria-hidden="true">
-              <div className={`flex items-center gap-[11px] px-[13px] py-[11px] rounded-[18px] ${CARD_GLASS} animate-float [animation-duration:4.6s] [animation-delay:-1.5s] motion-reduce:animate-none`}>
-                <div className="w-[38px] h-[38px] rounded-[10px] bg-white grid place-items-center shrink-0">
-                  <QrGlyph size={22} />
-                </div>
-                <div className="text-left">
-                  <p className="text-[11.5px] font-semibold text-[#f0abfc] mb-px">🎟 Sam sent you a ticket</p>
-                  <p className="text-[14px] font-semibold leading-tight text-foreground">Re-freshers White Party</p>
-                  <p className={`text-[12px] ${MUTED}`}>Tap to add to your passes</p>
-                </div>
-              </div>
+              <TicketSentCard />
             </div>
           </div>
 
-          <div className="relative z-[2] flex flex-col flex-1 px-6 pt-1 pb-5">
-            <h1 className="font-heading font-bold text-[32px] leading-[1.02] tracking-[-0.035em] text-foreground">
+          <div className={`relative z-[2] flex flex-col flex-1 px-6 pt-1 pb-5 ${LG_FORM}`}>
+            <h1 className="font-heading font-bold text-[32px] leading-[1.02] tracking-[-0.035em] text-foreground lg:text-[48px] lg:leading-[1]">
               Your social scene.
               <br />
               <span className={GRADIENT_TEXT}>All in one place.</span>
             </h1>
-            <p className={`text-[15px] leading-[1.45] mt-2 mb-3.5 ${MUTED}`}>
+            <p className={`text-[15px] leading-[1.45] mt-2 mb-3.5 lg:text-[17px] lg:mt-4 lg:mb-6 ${MUTED}`}>
               Social ticketing, done properly. Everything you need to know in one place, so you never miss out again.
             </p>
-            <ul className="flex flex-col gap-2 mb-4">
+            <ul className="flex flex-col gap-2 mb-4 lg:gap-3.5 lg:mb-7">
               {FEATURES.map(({ Icon, title, text }) => (
                 <li key={title} className="flex items-center gap-3">
                   <span className="w-[34px] h-[34px] rounded-xl grid place-items-center shrink-0 bg-[hsl(270_90%_65%/0.12)] border border-[hsl(270_90%_65%/0.22)] text-[#c4a1ff]">
@@ -387,7 +447,7 @@ export default function Login() {
               </button>
             </p>
             {messages}
-            <div className="mt-auto pt-5">
+            <div className="mt-auto pt-5 lg:pt-8">
               {legal}
               {copyright}
             </div>
@@ -404,14 +464,15 @@ export default function Login() {
 
   return (
     <div className="fixed inset-0 overflow-y-auto overflow-x-hidden bg-background screen-scroll">
-      <div className="screen-fill relative w-full max-w-[430px] mx-auto flex flex-col">
+      <DesktopWall cards={false} />
+      <div className={COLUMN}>
         <div className={GLOW_CLIP} aria-hidden="true">
-          <div className="relative mx-auto max-w-[430px] h-full">
+          <div className={GLOW_BOX}>
             <div className="absolute w-[420px] h-[420px] -top-[130px] -left-[170px] rounded-full bg-[radial-gradient(circle,hsl(270_90%_65%/0.3),transparent_65%)] animate-blob motion-reduce:animate-none" />
           </div>
         </div>
 
-        <div className="relative z-[2] flex flex-col flex-1 px-[22px] pt-4 pb-7">
+        <div className={`relative z-[2] flex flex-col flex-1 px-[22px] pt-4 pb-7 ${LG_FORM}`}>
           {view !== "check-email" && view !== "forgot-sent" && (
             <div className="flex items-center gap-3.5 mb-[18px]">
               <BackButton onClick={backTo} />

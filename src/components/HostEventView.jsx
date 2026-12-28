@@ -21,6 +21,8 @@ import { staffNeedsEmail, STAFF_PHONE_ONLY_NOTE } from "@/lib/accountLink";
 // publish card for drafts, numbers at a glance, shortcuts, the team (co-hosts
 // and door staff), lineup and chat. "View as guest" shows the public page.
 // All data and handlers come from EventDetails, which owns loading and writes.
+// On a computer (lg) the header runs across the page, the numbers, shortcuts,
+// team and lineup fill a wide left column, and the chat is a panel on the right.
 export default function HostEventView({
   event, id, user, stats, staff, isHost, isCoHost, stripeActive,
   publishing, onPublish, onShare, copied,
@@ -64,17 +66,17 @@ export default function HostEventView({
   ];
 
   return (
-    <div className="max-w-lg mx-auto pb-10">
+    <div className="max-w-lg mx-auto pb-10 lg:max-w-none lg:pb-16">
       {/* Header: blurred cover backdrop, crisp cover, status and title */}
       <div className="relative">
-        <div className="absolute inset-x-0 top-0 h-[250px] overflow-hidden"
+        <div className="absolute inset-x-0 top-0 h-[250px] lg:h-[340px] overflow-hidden"
           style={{ WebkitMaskImage: "linear-gradient(to bottom, #000 50%, transparent)", maskImage: "linear-gradient(to bottom, #000 50%, transparent)" }}>
           {coverImg
             ? <img src={coverImg} alt="" className="absolute inset-0 w-full h-full object-cover animate-drift motion-reduce:animate-none [filter:blur(28px)_saturate(1.4)]" />
             : <div className="absolute inset-0 animate-drift motion-reduce:animate-none [filter:blur(28px)]" style={coverStyle || undefined} />}
           <div className="absolute inset-0 bg-black/45" />
         </div>
-        <div className="relative flex items-center justify-between px-4 pt-4">
+        <div className="relative flex items-center justify-between px-4 pt-4 lg:max-w-[1240px] lg:mx-auto lg:px-10 lg:pt-6">
           <button type="button" onClick={() => navigate(-1)} aria-label="Back"
             className="w-10 h-10 rounded-full bg-black/35 backdrop-blur-md border border-white/15 grid place-items-center text-white">
             <ArrowLeft className="w-5 h-5" />
@@ -84,8 +86,8 @@ export default function HostEventView({
             <Eye className="w-4 h-4" /> View as guest
           </button>
         </div>
-        <div className="relative flex items-center gap-4 px-5 pt-6">
-          <div className="relative w-[88px] h-[88px] rounded-2xl overflow-hidden border-2 border-white/80 shadow-2xl flex-shrink-0 bg-card"
+        <div className="relative flex items-center gap-4 px-5 pt-6 lg:max-w-[1240px] lg:mx-auto lg:px-10 lg:pt-8 lg:gap-6">
+          <div className="relative w-[88px] h-[88px] lg:w-[132px] lg:h-[132px] lg:rounded-[22px] rounded-2xl overflow-hidden border-2 border-white/80 shadow-2xl flex-shrink-0 bg-card"
             style={!coverImg && coverStyle ? coverStyle : undefined}>
             {coverImg && <img src={coverImg} alt="" className="absolute inset-0 w-full h-full object-cover" />}
           </div>
@@ -102,13 +104,14 @@ export default function HostEventView({
             ) : (
               <StatusBadge status={event.status} />
             )}
-            <h1 className="mt-1.5 font-heading font-bold text-[24px] leading-tight text-white break-words">{event.title}</h1>
-            <p className="text-[13px] text-white/65">{when}</p>
+            <h1 className="mt-1.5 font-heading font-bold text-[24px] lg:text-[44px] lg:tracking-[-0.02em] leading-tight text-white break-words">{event.title}</h1>
+            <p className="text-[13px] lg:text-[15px] lg:mt-1 text-white/65">{when}</p>
           </div>
         </div>
       </div>
 
-      <div className="px-4 space-y-5 mt-5">
+      <div className="px-4 mt-5 lg:max-w-[1240px] lg:mx-auto lg:px-10 lg:mt-10 lg:grid lg:grid-cols-[minmax(0,1fr)_400px] lg:gap-8 lg:items-start">
+      <div className="space-y-5 lg:space-y-6 min-w-0">
         {/* Draft: publish first */}
         {event.status === "draft" && (
           <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4">
@@ -126,9 +129,10 @@ export default function HostEventView({
           </div>
         )}
 
-        {/* At a glance */}
-        <div className="rounded-[20px] bg-secondary/40 border border-border/60 p-4">
-          <div className="flex items-center gap-4">
+        {/* At a glance, with the countdown beside it on a computer */}
+        <div className="space-y-5 lg:space-y-0 lg:grid lg:grid-cols-2 lg:gap-5 lg:items-stretch">
+        <div className="rounded-[20px] bg-secondary/40 border border-border/60 p-4 lg:p-5 lg:flex lg:items-center">
+          <div className="flex items-center gap-4 lg:w-full">
             <div className="relative w-[92px] h-[92px] flex-shrink-0">
               <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90" aria-hidden="true">
                 <defs>
@@ -147,7 +151,7 @@ export default function HostEventView({
                 </div>
               </div>
             </div>
-            <div className="flex-1 grid grid-cols-2 gap-y-3 gap-x-2">
+            <div className="flex-1 grid grid-cols-2 gap-y-3 gap-x-2 lg:gap-y-4">
               <Stat value={going} label="Going" />
               <Stat value={stats.checked_in} label="Checked in" tone="text-cyan-300" />
               <Stat value={stats.invited} label="Invited" tone="text-sky-300" />
@@ -155,10 +159,11 @@ export default function HostEventView({
             </div>
           </div>
         </div>
-        <EventCountdown event={event} />
+        <div className="empty:hidden lg:[&>div]:h-full lg:[&>div]:flex lg:[&>div]:flex-col lg:[&>div]:justify-center"><EventCountdown event={event} /></div>
+        </div>
 
         {/* Shortcuts */}
-        <div className="grid grid-cols-3 gap-2.5">
+        <div className={`grid grid-cols-3 gap-2.5 lg:gap-4 ${tiles.length > 4 ? "lg:grid-cols-6" : "lg:grid-cols-4"}`}>
           {tiles.map((t) => {
             const Icon = t.icon;
             const body = (
@@ -170,7 +175,7 @@ export default function HostEventView({
                 {t.label}
               </>
             );
-            const cls = "relative flex flex-col items-center justify-center gap-2 h-[88px] rounded-[18px] bg-secondary/40 border border-border/60 text-[13px] font-semibold hover:bg-secondary/70 active:scale-[0.98] transition";
+            const cls = "relative flex flex-col items-center justify-center gap-2 h-[88px] lg:h-[108px] lg:text-sm rounded-[18px] lg:rounded-[22px] bg-secondary/40 border border-border/60 text-[13px] font-semibold hover:bg-secondary/70 lg:hover:-translate-y-0.5 lg:hover:border-primary/40 active:scale-[0.98] transition";
             return t.to
               ? <Link key={t.label} to={t.to} state={t.state} className={cls}>{body}</Link>
               : <button key={t.label} type="button" onClick={t.onClick} className={cls}>{body}</button>;
@@ -179,9 +184,9 @@ export default function HostEventView({
 
         {/* Team */}
         <Section title="Team">
-          <div className="rounded-[20px] bg-secondary/40 border border-border/60 divide-y divide-border/60">
-            <div className="p-4"><CoHostsSection event={event} onUpdated={onUpdated} /></div>
-            <div className="p-4">
+          <div className="rounded-[20px] bg-secondary/40 border border-border/60 lg:grid lg:grid-cols-2">
+            <div className="p-4 lg:p-5"><CoHostsSection event={event} onUpdated={onUpdated} /></div>
+            <div className="p-4 lg:p-5 border-t border-border/60 lg:border-t-0 lg:border-l">
               <div className="flex items-center gap-3">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-semibold">Door staff</p>
@@ -262,7 +267,7 @@ export default function HostEventView({
                 </div>
               )}
             </div>
-            <div className="p-4"><DoorLinksSection event={event} /></div>
+            <div className="p-4 lg:p-5 border-t border-border/60 lg:col-span-2"><DoorLinksSection event={event} /></div>
           </div>
         </Section>
 
@@ -271,8 +276,12 @@ export default function HostEventView({
           <LineupSection event={event} onUpdated={onUpdated} />
         </div>
 
+      </div>
+
+      {/* Right column on a computer: the chat and the public page */}
+      <div className="space-y-5 mt-5 lg:mt-0 lg:sticky lg:top-6">
         {/* Chat */}
-        <div className="rounded-[20px] bg-secondary/40 border border-border/60 p-4">
+        <div className="rounded-[20px] bg-secondary/40 border border-border/60 p-4 lg:p-5">
           <EventChat eventId={id} user={user} canPost={isHost || isCoHost}
             hostIsBusiness={event.host_is_business} businessName={event.host_name} businessPicture={event.host_picture} />
         </div>
@@ -287,6 +296,7 @@ export default function HostEventView({
           </span>
           <ChevronRight className="w-4 h-4 text-muted-foreground" />
         </button>
+      </div>
       </div>
     </div>
   );

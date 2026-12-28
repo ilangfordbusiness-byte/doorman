@@ -46,12 +46,14 @@ export function LockedTeaser({ title, subtitle = "Free with a DoorMan account", 
 }
 
 // Sign-up bar pinned to the bottom of the screen. Pages using it add bottom
-// padding (pb-28) so it never covers their last section.
-export function SignupBar({ picture, name, title, subtitle = "Free account · takes a minute" }) {
+// padding (pb-28) so it never covers their last section. `wide`: the page is
+// two columns on a computer (the event page), and the bar sits under the
+// right one.
+export function SignupBar({ picture, name, title, subtitle = "Free account · takes a minute", wide = false }) {
   return (
     <div className="fixed bottom-0 inset-x-0 z-40 pointer-events-none">
-      <div className="max-w-lg mx-auto px-3 pt-6 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] bg-gradient-to-t from-background via-background/95 to-transparent">
-        <div className="pointer-events-auto rounded-2xl border border-white/10 bg-card/95 backdrop-blur px-4 py-3 flex items-center gap-3 shadow-2xl shadow-black/60">
+      <div className={`max-w-lg mx-auto px-3 pt-6 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] bg-gradient-to-t from-background via-background/95 to-transparent ${wide ? "lg:max-w-[1180px] lg:px-10 lg:pb-6 lg:bg-none" : ""}`}>
+        <div className={`pointer-events-auto rounded-2xl border border-white/10 bg-card/95 backdrop-blur px-4 py-3 flex items-center gap-3 shadow-2xl shadow-black/60 ${wide ? "lg:ml-auto lg:w-[calc(50%-28px)]" : ""}`}>
           {(picture || name) && <Avatar src={picture} name={name || "?"} size="w-9 h-9" textClass="text-xs" />}
           <div className="flex-1 min-w-0">
             <p className="text-[13px] font-semibold leading-tight truncate">{title}</p>

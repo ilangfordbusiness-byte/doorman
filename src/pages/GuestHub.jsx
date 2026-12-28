@@ -14,7 +14,7 @@ import { useToast } from "@/components/ui/use-toast";
 import { isNative, pushPermission } from "@/lib/native";
 import { splitFeed, daysFromToday, dayLabel, ENTRY_TAG } from "@/lib/social";
 import {
-  PageHeader, IconButton, SegTabs, SectionHead, EventRow, SlimNote, HeroCard, GradButton, Poster, CARD, GRAD_BTN,
+  PageHeader, IconButton, SegTabs, SectionHead, EventRow, SlimNote, HeroCard, GradButton, Poster, CARD, GRAD_BTN, TILE_GRID,
 } from "@/components/social/parts";
 import { NextNightCard, FriendsNudge, HostingCard } from "@/components/social/cards";
 import PeopleYouMayKnow from "@/components/social/PeopleYouMayKnow";
@@ -65,21 +65,21 @@ export default function GuestHub() {
           : "Nothing listed right now";
 
   return (
-    <div className="relative max-w-lg mx-auto pb-8">
+    <div className="relative max-w-lg mx-auto pb-8 lg:max-w-[1180px] lg:px-10 lg:pt-6 lg:pb-16">
       <Glows />
-      <div className="relative px-[18px]">
+      <div className="relative px-[18px] lg:px-0">
         <PageHeader title="Discover" sub={sub}>
           {canSearch && (
             <IconButton label={searchOpen ? "Close search" : "Search events"} onClick={() => { setSearchOpen((o) => !o); setQuery(""); }}>
               {searchOpen ? <X className="w-[18px] h-[18px]" /> : <Search className="w-[18px] h-[18px]" />}
             </IconButton>
           )}
-          <Link to="/" aria-label="Home" className="w-[42px] h-[42px] rounded-full grid place-items-center bg-secondary/80 border border-border active:scale-95 transition-transform">
+          <Link to="/" aria-label="Home" className="w-[42px] h-[42px] rounded-full grid place-items-center bg-secondary/80 border border-border active:scale-95 transition-transform lg:hidden">
             <Home className="w-[18px] h-[18px]" />
           </Link>
         </PageHeader>
 
-        <SegTabs className="mt-4" value={tab} onChange={(id) => { setSearchOpen(false); setQuery(""); setTab(id); }}
+        <SegTabs className="mt-4 lg:mt-6 lg:max-w-[440px]" value={tab} onChange={(id) => { setSearchOpen(false); setQuery(""); setTab(id); }}
           tabs={[
             { id: "discover", label: "Discover" },
             { id: "invites", label: "Invites", badge: counts.eventInvites || 0 },
@@ -187,7 +187,7 @@ function DiscoverTab({ feed, split, searchOpen, query, setQuery, onShowInvites }
           <section className="mt-7">
             <SectionHead title={term ? "Results" : next ? "Also on" : "What's on"} />
             {list.length ? (
-              <div className="space-y-2.5">{list.map((it) => <EventRow key={it.event.id} item={it} tag={it.holdsTicket ? ENTRY_TAG[it.myStatus] : null} />)}</div>
+              <div className={TILE_GRID}>{list.map((it) => <EventRow tile key={it.event.id} item={it} tag={it.holdsTicket ? ENTRY_TAG[it.myStatus] : null} />)}</div>
             ) : (
               <div className="py-8 text-center">
                 <p className="text-sm font-semibold">Nothing matches “{query.trim()}”</p>
@@ -203,11 +203,14 @@ function DiscoverTab({ feed, split, searchOpen, query, setQuery, onShowInvites }
                 ? `That's everything for now. ${alertsOn ? "We'll send you a push when a new night goes live." : "New nights get added every week."}`
                 : "That's everything coming up."}
             </p>
-            {noFriends && <FriendsNudge {...people} onShare={share} />}
-            <HostingCard />
-            {short && !noFriends && (
-              <PeopleYouMayKnow {...people} limit={3} title="People you may know" seeAllTo="/friends" className="mt-7" />
-            )}
+            {/* Computer: these sit side by side under the grid. */}
+            <div className="lg:grid lg:grid-cols-2 lg:gap-x-6 lg:items-start lg:mt-4">
+              {noFriends && <FriendsNudge {...people} onShare={share} />}
+              <HostingCard />
+              {short && !noFriends && (
+                <PeopleYouMayKnow {...people} limit={3} title="People you may know" seeAllTo="/friends" className="mt-7 lg:mt-4" />
+              )}
+            </div>
             <PastEvents />
           </>
         )}
@@ -218,7 +221,7 @@ function DiscoverTab({ feed, split, searchOpen, query, setQuery, onShowInvites }
   return (
     <>
       {searchOpen && (
-        <label className="mt-4 flex items-center gap-2.5 h-12 px-4 rounded-2xl bg-secondary/80 border border-border focus-within:border-[hsl(270_90%_65%/0.6)]">
+        <label className="mt-4 flex items-center gap-2.5 h-12 px-4 lg:max-w-[440px] rounded-2xl bg-secondary/80 border border-border focus-within:border-[hsl(270_90%_65%/0.6)]">
           <Search className="w-4 h-4 text-muted-foreground shrink-0" />
           <input autoFocus value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search events or venues"
             className="flex-1 min-w-0 bg-transparent text-[16px] outline-none placeholder:text-muted-foreground" />
@@ -259,7 +262,7 @@ function PastEvents() {
     <section className="mt-7">
       <SectionHead title="Past events" aside={<button type="button" onClick={() => setOpen(false)} className="text-[13px] font-semibold text-[hsl(270_90%_75%)]">Hide</button>} />
       {past.isLoading ? <RowsSkeleton count={2} />
-        : past.data?.length ? <div className="space-y-2.5">{past.data.map((e) => <EventRow key={e.id} item={{ event: e }} showPrice={false} />)}</div>
+        : past.data?.length ? <div className={TILE_GRID}>{past.data.map((e) => <EventRow tile key={e.id} item={{ event: e }} showPrice={false} />)}</div>
           : <SlimNote icon={History} text="No past events yet." />}
     </section>
   );
@@ -279,7 +282,7 @@ function InvitesTab({ dashboard, events, me, onDiscover }) {
     .sort((a, b) => String(b.date).localeCompare(String(a.date)));
   const row = (e) => {
     const fromFeed = byId.get(e.id);
-    return <EventRow key={e.id} item={fromFeed ?? { event: e }} tag={ENTRY_TAG[e.guestStatus] ?? null} showPrice={false} />;
+    return <EventRow tile key={e.id} item={fromFeed ?? { event: e }} tag={ENTRY_TAG[e.guestStatus] ?? null} showPrice={false} />;
   };
 
   return (
@@ -305,13 +308,13 @@ function InvitesTab({ dashboard, events, me, onDiscover }) {
         ) : (
           <>
             <section className="mt-6">
-              {upcoming.length ? <div className="space-y-2.5">{upcoming.map(row)}</div>
+              {upcoming.length ? <div className={TILE_GRID}>{upcoming.map(row)}</div>
                 : <SlimNote icon={Calendar} text="Nothing coming up right now." action="See what's on" onAction={onDiscover} />}
             </section>
             {past.length > 0 && (showPast ? (
               <section className="mt-7">
                 <SectionHead title="Past nights" aside={<button type="button" onClick={() => setShowPast(false)} className="text-[13px] font-semibold text-[hsl(270_90%_75%)]">Hide</button>} />
-                <div className="space-y-2.5">{past.map(row)}</div>
+                <div className={TILE_GRID}>{past.map(row)}</div>
               </section>
             ) : (
               <button type="button" onClick={() => setShowPast(true)} className="mt-5 w-full inline-flex items-center justify-center gap-1.5 text-[13px] text-muted-foreground">
@@ -378,7 +381,7 @@ function TransfersTab({ dashboard, events }) {
   const when = (t) => { const ev = byId.get(t.event_id); return ev ? ` · ${dayLabel(ev.date)}` : ""; };
 
   return (
-    <>
+    <div className="lg:max-w-3xl">
       <section className="mt-6">
         <SectionHead title="Sent to you" count={incoming.length} />
         {incoming.length ? (
@@ -424,6 +427,6 @@ function TransfersTab({ dashboard, events }) {
           </div>
         ) : <SlimNote icon={Send} text="You can send a ticket to a friend from its pass." />}
       </section>
-    </>
+    </div>
   );
 }

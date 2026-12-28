@@ -586,16 +586,49 @@ export default function GuestlistManagement() {
 
   const sheet = actionTarget ? withTicket(guests.find((g) => g.id === actionTarget.id) || actionTarget) : null;
 
+  // Requests waiting and invites not emailed: under the search on a phone,
+  // under the numbers on a computer.
+  const nudges = (
+    <>
+      {showRequestCard && (
+        <button type="button" onClick={() => setFilter("requests")}
+          className="w-full mt-2 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-3 text-left">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-semibold"><span className="text-amber-300">{requests.length} request{requests.length === 1 ? "" : "s"}</span> waiting</p>
+            <span className="text-xs text-amber-300 flex items-center gap-0.5">Review <ChevronRight className="w-3.5 h-3.5" /></span>
+          </div>
+          <div className="flex -space-x-2 mt-2">
+            {requests.slice(0, 6).map((g) => (
+              <span key={g.id} className="rounded-full ring-2 ring-background">
+                <Avatar src={profiles?.[g.guest_email?.toLowerCase()]?.picture} name={g.guest_name || g.guest_email} email={g.guest_email} size="w-7 h-7" textClass="text-[10px]" />
+              </span>
+            ))}
+          </div>
+        </button>
+      )}
+
+      {notEmailed.length > 0 && ["all", "list"].includes(activeFilter) && !q && !selectMode && (
+        <div className="mt-2 rounded-2xl border border-sky-400/25 bg-sky-400/5 p-3 flex items-center gap-3">
+          <Mail className="w-4 h-4 text-sky-300 shrink-0" />
+          <p className="flex-1 min-w-0 text-sm">
+            <span className="font-semibold">{notEmailed.length} guest{notEmailed.length === 1 ? " hasn't" : "s haven't"}</span> been emailed {notEmailed.length === 1 ? "an invite" : "their invites"}
+          </p>
+          <Button size="sm" className="rounded-full h-9 px-3.5 shrink-0" onClick={() => setEmailTargets(notEmailed)}>Email {notEmailed.length === 1 ? "now" : "them"}</Button>
+        </div>
+      )}
+    </>
+  );
+
   return (
-    <div className={cn("max-w-lg mx-auto px-4 pt-4", selectMode ? "pb-28" : "pb-8")}>
+    <div className={cn("max-w-lg mx-auto px-4 pt-4 lg:max-w-[1240px] lg:px-10 lg:pt-8", selectMode ? "pb-28" : "pb-8 lg:pb-16")}>
       {/* Header */}
-      <div className="flex items-center gap-1.5 mb-3">
+      <div className="flex items-center gap-1.5 mb-3 lg:mb-8 lg:gap-3">
         <Button variant="ghost" size="icon" className="rounded-full shrink-0" onClick={() => (selectMode ? exitSelect() : navigate(-1))} aria-label="Back">
           <ArrowLeft className="w-5 h-5" />
         </Button>
         <div className="flex-1 min-w-0">
-          <h1 className="font-heading font-bold text-lg leading-tight">Guestlist</h1>
-          <p className="text-xs text-muted-foreground flex items-center gap-1 min-w-0">
+          <h1 className="font-heading font-bold text-lg leading-tight lg:text-[36px] lg:tracking-[-0.02em]">Guestlist</h1>
+          <p className="text-xs lg:text-sm lg:mt-1 text-muted-foreground flex items-center gap-1 min-w-0">
             {selectMode ? `${selected.size} selected` : (
               <>
                 <span className="truncate">{event?.title}</span>
@@ -623,6 +656,9 @@ export default function GuestlistManagement() {
         )}
       </div>
 
+      {/* On a computer: numbers and links on the left, the list on the right. */}
+      <div className="lg:grid lg:grid-cols-[380px_minmax(0,1fr)] lg:gap-8 lg:items-start">
+      <div className="lg:sticky lg:top-6 lg:space-y-3">
       {/* Summary */}
       {night ? (
         <div className="rounded-3xl border border-border/60 bg-gradient-to-br from-emerald-500/10 via-secondary/40 to-secondary/40 p-4">
@@ -674,7 +710,7 @@ export default function GuestlistManagement() {
       {/* Guestlist links: people ask, the host decides. */}
       {links && event && !isOver(event) && !selectMode && (
         <button type="button" onClick={() => { setLinksOpen(true); loadData(); }}
-          className="w-full mt-2.5 rounded-2xl border border-border/60 bg-secondary/40 px-3.5 py-3 flex items-center gap-3 text-left">
+          className="w-full mt-2.5 lg:mt-0 rounded-2xl border border-border/60 bg-secondary/40 px-3.5 py-3 lg:py-4 flex items-center gap-3 text-left lg:hover:bg-secondary/60 transition-colors">
           <Link2 className="w-5 h-5 text-primary shrink-0" />
           <span className="flex-1 min-w-0">
             <span className="block text-sm font-semibold">Guestlist link</span>
@@ -686,8 +722,12 @@ export default function GuestlistManagement() {
         </button>
       )}
 
+      <div className="hidden lg:block">{nudges}</div>
+      </div>
+
+      <div className="min-w-0">
       {/* Search + filters: stay at the top while the list scrolls. */}
-      <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 px-4 pt-3 pb-2 bg-background/85 backdrop-blur-xl">
+      <div className="sticky top-[env(safe-area-inset-top)] z-20 -mx-4 px-4 pt-3 pb-2 bg-background/85 backdrop-blur-xl lg:top-0 lg:mx-0 lg:px-0 lg:pt-0 lg:pb-3">
         <div className="flex gap-2">
           <div className="relative flex-1 min-w-0">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
@@ -701,7 +741,7 @@ export default function GuestlistManagement() {
             <ArrowUpDown className="w-4 h-4" /> Sort
           </button>
         </div>
-        <div className="flex gap-1.5 overflow-x-auto mt-2.5 -mx-4 px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        <div className="flex gap-1.5 overflow-x-auto mt-2.5 -mx-4 px-4 lg:mx-0 lg:px-0 lg:flex-wrap lg:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
           {filters.map((f) => (
             <button key={f.id} type="button" onClick={() => pickFilter(() => setFilter(f.id))}
               aria-pressed={activeFilter === f.id}
@@ -723,32 +763,7 @@ export default function GuestlistManagement() {
         )}
       </div>
 
-      {showRequestCard && (
-        <button type="button" onClick={() => setFilter("requests")}
-          className="w-full mt-2 rounded-2xl border border-amber-400/25 bg-amber-400/5 p-3 text-left">
-          <div className="flex items-center justify-between">
-            <p className="text-sm font-semibold"><span className="text-amber-300">{requests.length} request{requests.length === 1 ? "" : "s"}</span> waiting</p>
-            <span className="text-xs text-amber-300 flex items-center gap-0.5">Review <ChevronRight className="w-3.5 h-3.5" /></span>
-          </div>
-          <div className="flex -space-x-2 mt-2">
-            {requests.slice(0, 6).map((g) => (
-              <span key={g.id} className="rounded-full ring-2 ring-background">
-                <Avatar src={profiles?.[g.guest_email?.toLowerCase()]?.picture} name={g.guest_name || g.guest_email} email={g.guest_email} size="w-7 h-7" textClass="text-[10px]" />
-              </span>
-            ))}
-          </div>
-        </button>
-      )}
-
-      {notEmailed.length > 0 && ["all", "list"].includes(activeFilter) && !q && !selectMode && (
-        <div className="mt-2 rounded-2xl border border-sky-400/25 bg-sky-400/5 p-3 flex items-center gap-3">
-          <Mail className="w-4 h-4 text-sky-300 shrink-0" />
-          <p className="flex-1 min-w-0 text-sm">
-            <span className="font-semibold">{notEmailed.length} guest{notEmailed.length === 1 ? " hasn't" : "s haven't"}</span> been emailed {notEmailed.length === 1 ? "an invite" : "their invites"}
-          </p>
-          <Button size="sm" className="rounded-full h-9 px-3.5 shrink-0" onClick={() => setEmailTargets(notEmailed)}>Email {notEmailed.length === 1 ? "now" : "them"}</Button>
-        </div>
-      )}
+      <div className="lg:hidden">{nudges}</div>
 
       {activeFilter === "requests" && approvable.length > 1 && !selectMode && (
         <div className="mt-2 mb-2.5">
@@ -786,10 +801,12 @@ export default function GuestlistManagement() {
           </Fragment>
         ))}
       </div>
+      </div>
+      </div>
 
       {/* Bulk action bar (select mode) */}
       {selectMode && (
-        <div className="fixed inset-x-0 bottom-0 z-40 px-4 pt-6 pb-[calc(12px+env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-background via-background to-transparent pointer-events-none">
+        <div className="fixed inset-x-0 left-[var(--side-nav,0px)] bottom-0 z-40 px-4 pt-6 pb-[calc(12px+env(safe-area-inset-bottom,0px))] bg-gradient-to-t from-background via-background to-transparent pointer-events-none">
           <div className="max-w-lg mx-auto flex gap-2 rounded-2xl border border-border bg-card p-2 shadow-xl pointer-events-auto">
             <Button onClick={() => bulkApply("approved")} disabled={!selected.size || bulkBusy} className="flex-1 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white">
               Approve{selected.size ? ` ${selected.size}` : ""}
