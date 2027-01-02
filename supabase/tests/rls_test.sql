@@ -705,6 +705,17 @@ begin
   exception when insufficient_privilege then null;
   end;
   execute 'reset role';
+  -- Stripe fee per order: real when known, else 1.5% + the fixed part, 0 when
+  -- nothing was charged. Then the expected Stripe total of the event.
+  if public.order_stripe_fee_minor(1000, null, 'gbp') <> 35
+     or public.order_stripe_fee_minor(1000, null, 'eur') <> 40
+     or public.order_stripe_fee_minor(0, null, 'gbp') <> 0
+     or public.order_stripe_fee_minor(1000, 61, 'gbp') <> 61 then
+    raise exception 'FAIL: Stripe fee estimate (1.5%% + 20p) is wrong' using errcode = 'assert_failure';
+  end if;
+  select coalesce(sum(public.order_stripe_fee_minor(o.paid_minor, f.fee_minor, o.currency)), 0) into v_count
+    from public.ticket_orders o left join public.ticket_order_stripe_fees f on f.order_id = o.id
+   where o.event_id = v_event and o.status = 'paid' and lower(o.currency) = 'gbp';
   perform pg_temp.impersonate(alice, 'alice@test.dev');
   if (select (r ->> 'fees_minor')::bigint from jsonb_array_elements(public.admin_event_fees(array[v_event])) r
        where r ->> 'currency' = 'gbp')
@@ -714,12 +725,19 @@ begin
     raise exception 'FAIL: admin_event_fees does not match the paid orders of the event' using errcode = 'assert_failure';
   end if;
   -- What we keep = platform fees - Stripe fees; the order without a Stripe
-  -- figure yet is counted as pending, not as free.
+  -- figure yet is counted as pending and its fee estimated, not taken as 0.
   if (select (r ->> 'kept_minor')::bigint = (r ->> 'fees_minor')::bigint - (r ->> 'stripe_fee_minor')::bigint
              and (r ->> 'stripe_fee_minor')::bigint >= 50 and (r ->> 'stripe_pending')::int >= 1
         from jsonb_array_elements(public.admin_event_fees(array[v_event])) r where r ->> 'currency' = 'gbp')
      is not true then
     raise exception 'FAIL: admin_event_fees kept / Stripe figures are wrong' using errcode = 'assert_failure';
+  end if;
+  -- The order without a Stripe figure is estimated at 1.5% + 20p; v_count
+  -- holds the expected Stripe total, worked out as postgres above.
+  if (select (r ->> 'stripe_fee_minor')::bigint = v_count and (r ->> 'stripe_estimated')::int >= 1
+        from jsonb_array_elements(public.admin_event_fees(array[v_event])) r where r ->> 'currency' = 'gbp')
+     is not true then
+    raise exception 'FAIL: admin_event_fees does not estimate a missing Stripe fee' using errcode = 'assert_failure';
   end if;
   -- Every event's fees add up to the Dashboard's platform fees tile.
   if (select coalesce(sum((r ->> 'fees_minor')::bigint), 0)

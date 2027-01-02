@@ -19,19 +19,32 @@ const STRIPE_VERSION = '2025-10-29.clover';
 const STRIPE_SYNC_BATCH = 40;
 const STRIPE_SYNC_PARALLEL = 5;
 
+type StripeFee =
+  | { fee_minor: number; balance_fee_minor: number; balance_currency: string; estimated: false }
+  | { fee_minor: null; balance_fee_minor: null; balance_currency: null; estimated: true };
+
 // Stripe's fee on one order's charge, in the order's currency, from the
 // charge's balance transaction. Destination charges put this fee on the
-// platform balance. null = not known yet (no charge, or a bank debit whose
-// balance transaction is still pending) or Stripe did not answer.
+// platform balance. `estimated: true` = this Stripe account has no such
+// payment (the admin figures then use 1.5% + 20p, see the
+// admin_stripe_fee_estimate migration). null = not known yet (a bank debit
+// whose balance transaction is still pending) or Stripe did not answer.
 async function stripeFeeForPaymentIntent(
   key: string, paymentIntentId: string, orderCurrency: string,
-): Promise<{ fee_minor: number; balance_fee_minor: number; balance_currency: string } | null> {
+): Promise<StripeFee | null> {
   const url = `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`
     + '?expand[]=latest_charge.balance_transaction';
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${key}`, 'Stripe-Version': STRIPE_VERSION },
     signal: AbortSignal.timeout(8000),
   });
+  if (res.status === 404) {
+    const body = await res.json().catch(() => null);
+    if (body?.error?.code === 'resource_missing') {
+      return { fee_minor: null, balance_fee_minor: null, balance_currency: null, estimated: true };
+    }
+    return null;
+  }
   if (!res.ok) return null;
   const pi = await res.json();
   const bt = pi?.latest_charge?.balance_transaction;
@@ -46,7 +59,7 @@ async function stripeFeeForPaymentIntent(
     if (!(rate > 0)) return null;
     fee = Math.round(bt.fee / rate);
   }
-  return { fee_minor: fee, balance_fee_minor: bt.fee, balance_currency: balanceCurrency };
+  return { fee_minor: fee, balance_fee_minor: bt.fee, balance_currency: balanceCurrency, estimated: false };
 }
 
 // A percent typed by the admin: a number from 0 to 20 with at most 2 decimals
@@ -131,19 +144,24 @@ Deno.serve(async (req) => {
       })) });
     }
 
-    // Fetch Stripe's fee for paid orders that do not have it yet (newest
-    // first, a batch per call). Stores into ticket_order_stripe_fees, which
-    // only the service role can read; nothing else changes, so no audit row.
+    // Fetch Stripe's fee for paid orders that do not have it yet, newest first,
+    // a batch per call. `before` (the previous call's next_before) walks to
+    // older orders, so orders Stripe cannot answer for yet never block the
+    // rest. Stores into ticket_order_stripe_fees, which only the service role
+    // can read; nothing else changes, so no audit row.
     if (action === 'sync_stripe_fees') {
       const key = Deno.env.get('STRIPE_TEST_SECRET_KEY') || Deno.env.get('STRIPE_SECRET_KEY');
       if (!key) return json({ error: 'Stripe is not configured' }, 500);
       // Paid orders with a charge and no row in ticket_order_stripe_fees yet
       // (an anti-join through the foreign key).
-      const { data: todo, count, error: todoErr } = await svc.from('ticket_orders')
-        .select('id, currency, stripe_payment_intent_id, ticket_order_stripe_fees!left(order_id)', { count: 'exact' })
+      const before = typeof body.before === 'string' && !Number.isNaN(Date.parse(body.before)) ? body.before : null;
+      let query = svc.from('ticket_orders')
+        .select('id, currency, created_at, stripe_payment_intent_id, ticket_order_stripe_fees!left(order_id)')
         .eq('status', 'paid').gt('paid_minor', 0)
         .not('stripe_payment_intent_id', 'is', null).neq('stripe_payment_intent_id', '')
-        .is('ticket_order_stripe_fees', null)
+        .is('ticket_order_stripe_fees', null);
+      if (before) query = query.lt('created_at', before);
+      const { data: todo, error: todoErr } = await query
         .order('created_at', { ascending: false }).limit(STRIPE_SYNC_BATCH);
       if (todoErr) return json({ error: todoErr.message }, 400);
       const batch = todo ?? [];
@@ -151,7 +169,7 @@ Deno.serve(async (req) => {
       let unknown = 0;
       for (let i = 0; i < batch.length; i += STRIPE_SYNC_PARALLEL) {
         const rows = await Promise.all(batch.slice(i, i + STRIPE_SYNC_PARALLEL).map(async (
-          o: { id: string; currency: string; stripe_payment_intent_id: string },
+          o: { id: string; currency: string; created_at: string; stripe_payment_intent_id: string },
         ) => {
           try {
             const fee = await stripeFeeForPaymentIntent(key, o.stripe_payment_intent_id, o.currency || 'gbp');
@@ -168,10 +186,12 @@ Deno.serve(async (req) => {
           updated += found.length;
         }
       }
-      // remaining: orders still without a Stripe figure. Those Stripe has no
-      // figure for yet (unknown) stay in it; the page stops when a call
-      // updates nothing.
-      return json({ ok: true, updated, unknown, remaining: Math.max(0, (count ?? 0) - updated) });
+      // next_before: call again with it for older orders; null = no more.
+      const last = batch[batch.length - 1] as { created_at?: string } | undefined;
+      return json({
+        ok: true, updated, unknown,
+        next_before: batch.length === STRIPE_SYNC_BATCH && last?.created_at ? last.created_at : null,
+      });
     }
 
     const { event_id } = body;

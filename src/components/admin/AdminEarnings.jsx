@@ -2,7 +2,8 @@
 // minus Stripe's processing fees (destination charges put Stripe's fee on our
 // balance). The figures come from admin_event_fees / admin_dashboard_metrics;
 // Stripe's fee per order is fetched by adminEvents (sync_stripe_fees), which
-// useStripeFeeSync runs in the background when the page opens.
+// useStripeFeeSync runs in the background when the page opens. Where Stripe
+// has no figure, the database estimates it at 1.5% + 20p.
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import moment from "moment";
@@ -14,12 +15,14 @@ let running = null;
 
 async function syncAll() {
   let updated = 0;
-  // A batch per call; stop when a call finds nothing new (the rest are orders
-  // Stripe has no figure for yet) or after 25 calls (1000 orders).
-  for (let i = 0; i < 25; i++) {
-    const r = await api.admin.syncStripeFees();
+  let before = null;
+  // A batch per call, walking to older orders, at most 50 calls (2000 orders)
+  // per visit; the next visit carries on.
+  for (let i = 0; i < 50; i++) {
+    const r = await api.admin.syncStripeFees({ before });
     updated += r?.updated || 0;
-    if (!r?.updated || !r?.remaining) break;
+    before = r?.next_before || null;
+    if (!before) break;
   }
   return updated;
 }
@@ -38,9 +41,15 @@ export function useStripeFeeSync(onUpdated) {
   }, []);
 }
 
-export function pendingNote(n) {
+// Orders whose Stripe fee is an estimate. Older servers send only
+// stripe_pending; use it then.
+export function estimatedCount(row) {
+  return row?.stripe_estimated ?? row?.stripe_pending ?? 0;
+}
+
+export function estimatedNote(n) {
   if (!n) return null;
-  return `${n} order${n === 1 ? " is" : "s are"} still waiting for Stripe's fee, so what we keep is a little high until ${n === 1 ? "it arrives" : "they arrive"}.`;
+  return `Stripe has no fee on record for ${n} order${n === 1 ? "" : "s"}, so ${n === 1 ? "its" : "their"} Stripe fee is estimated at 1.5% + 20p.`;
 }
 
 // Dashboard: the events that kept the most.
@@ -57,7 +66,7 @@ export function TopEarningEvents({ reloadKey = 0 }) {
   return (
     <div className="bg-card rounded-xl border border-border p-4 mt-3">
       <p className="text-sm font-semibold">Top events by what we keep</p>
-      <p className="text-xs text-muted-foreground mt-0.5">Platform fees minus Stripe&apos;s fees, from paid orders.</p>
+      <p className="text-xs text-muted-foreground mt-0.5">Platform fees minus Stripe&apos;s fees (1.5% + 20p where Stripe has no figure), from paid orders.</p>
       {rows === null ? (
         <p className="text-xs text-muted-foreground mt-3">Loading…</p>
       ) : rows.length === 0 ? (
@@ -91,7 +100,7 @@ export function EarningsFigures({ row }) {
       <p className="text-sm font-bold text-emerald-300 tabular-nums">{formatMoney(row.kept_minor, row.currency)}</p>
       <p className="text-[10px] text-muted-foreground tabular-nums">
         {formatMoney(row.fees_minor, row.currency)} fees − {formatMoney(row.stripe_fee_minor, row.currency)} Stripe
-        {row.stripe_pending > 0 && <span className="text-amber-300"> · {row.stripe_pending} waiting</span>}
+        {estimatedCount(row) > 0 && <span className="text-amber-300/90"> · {estimatedCount(row)} estimated</span>}
       </p>
     </div>
   );

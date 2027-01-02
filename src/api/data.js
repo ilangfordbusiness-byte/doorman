@@ -1650,15 +1650,18 @@ const admin = {
   // platform fees minus Stripe's fees. eventIds: those events; none: the
   // events that kept the most. One row per event and currency: { event_id,
   // title, date, status, currency, paid_orders, tickets, gmv_minor,
-  // fees_minor, stripe_fee_minor, kept_minor, stripe_pending }.
+  // fees_minor, stripe_fee_minor, kept_minor, stripe_estimated,
+  // stripe_pending }. Stripe's fee is the real one where Stripe has it, else
+  // estimated at 1.5% + 20p (stripe_estimated counts those orders).
   async eventFees({ eventIds = null, limit = 10 } = {}) {
     const { data } = await rpc("admin_event_fees", { p_event_ids: eventIds, p_limit: limit });
     return data ?? [];
   },
   // Fetch Stripe's fee for paid orders that do not have it yet, a batch per
-  // call (adminEvents). Returns { updated, unknown, remaining }.
-  async syncStripeFees() {
-    const { data } = await invokeEdge("adminEvents", { action: "sync_stripe_fees" });
+  // call (adminEvents). before: the previous call's next_before, for older
+  // orders. Returns { updated, unknown, next_before }.
+  async syncStripeFees({ before = null } = {}) {
+    const { data } = await invokeEdge("adminEvents", { action: "sync_stripe_fees", ...(before ? { before } : {}) });
     return data;
   },
   async listUsers({ search } = {}) {
