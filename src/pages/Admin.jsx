@@ -14,7 +14,7 @@ import LoadingSpinner from "@/components/LoadingSpinner";
 import UserAvatar from "@/components/UserAvatar";
 import { CustomFeeList, EventFeeDialog, EventFeeLine, PlatformFeeCard } from "@/components/admin/AdminFees";
 import AdminLive from "@/components/admin/AdminLive";
-import { EarningsFigures, TopEarningEvents, pendingNote, useEventEarnings, useStripeFeeSync } from "@/components/admin/AdminEarnings";
+import { EarningsFigures, TopEarningEvents, estimatedCount, estimatedNote, useEventEarnings, useStripeFeeSync } from "@/components/admin/AdminEarnings";
 import moment from "moment";
 
 // Super-admins may "Act as" another user. UI gate only — the adminUsers edge
@@ -116,7 +116,7 @@ function Dashboard() {
     ...moneyTiles,
   ];
 
-  const pending = byCurrency.reduce((n, c) => n + (c.stripe_pending || 0), 0);
+  const estimated = byCurrency.reduce((n, c) => n + estimatedCount(c), 0);
 
   return (
     <div>
@@ -128,7 +128,7 @@ function Dashboard() {
           </div>
         ))}
       </div>
-      {pending > 0 && <p className="text-xs text-amber-300/90 mt-2">{pendingNote(pending)}</p>}
+      {estimated > 0 && <p className="text-xs text-amber-300/90 mt-2">{estimatedNote(estimated)}</p>}
       <TopEarningEvents reloadKey={reloadKey} />
     </div>
   );
