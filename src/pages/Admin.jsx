@@ -14,6 +14,7 @@ import LoadingSpinner from "@/components/LoadingSpinner";
 import UserAvatar from "@/components/UserAvatar";
 import { CustomFeeList, EventFeeDialog, EventFeeLine, PlatformFeeCard } from "@/components/admin/AdminFees";
 import AdminLive from "@/components/admin/AdminLive";
+import { EarningsFigures, TopEarningEvents, pendingNote, useEventEarnings, useStripeFeeSync } from "@/components/admin/AdminEarnings";
 import moment from "moment";
 
 // Super-admins may "Act as" another user. UI gate only — the adminUsers edge
@@ -68,6 +69,9 @@ export default function Admin() {
 function Dashboard() {
   const [metrics, setMetrics] = useState(null);
   const [loading, setLoading] = useState(true);
+  // Bumped when Stripe fees come in, to reload the figures.
+  const [reloadKey, setReloadKey] = useState(0);
+  useStripeFeeSync(() => setReloadKey((n) => n + 1));
 
   useEffect(() => {
     let active = true;
@@ -82,7 +86,7 @@ function Dashboard() {
       }
     })();
     return () => { active = false; };
-  }, []);
+  }, [reloadKey]);
 
   if (loading) return <div className="py-16"><LoadingSpinner /></div>;
   if (!metrics) return <p className="text-sm text-muted-foreground">Couldn't load metrics.</p>;
@@ -96,6 +100,8 @@ function Dashboard() {
         return [
           { label: `GMV · ${code}`, value: formatMoney(c.gmv_minor, c.currency) },
           { label: `Platform fees · ${code}`, value: formatMoney(c.fees_minor, c.currency) },
+          { label: `Stripe fees · ${code}`, value: formatMoney(c.stripe_fee_minor ?? 0, c.currency) },
+          { label: `We keep · ${code}`, value: formatMoney(c.kept_minor ?? c.fees_minor, c.currency), kept: true },
           { label: `Refunded · ${code}`, value: `${c.refunded_orders} · ${formatMoney(c.refunded_minor, c.currency)}` },
         ];
       })
@@ -110,14 +116,20 @@ function Dashboard() {
     ...moneyTiles,
   ];
 
+  const pending = byCurrency.reduce((n, c) => n + (c.stripe_pending || 0), 0);
+
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-      {tiles.map((t) => (
-        <div key={t.label} className="bg-card rounded-xl border border-border p-4">
-          <p className="text-2xl font-bold font-heading">{t.value}</p>
-          <p className="text-[10px] text-muted-foreground uppercase tracking-wider mt-1">{t.label}</p>
-        </div>
-      ))}
+    <div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        {tiles.map((t) => (
+          <div key={t.label} className={`rounded-xl border p-4 ${t.kept ? "bg-emerald-500/10 border-emerald-500/30" : "bg-card border-border"}`}>
+            <p className={`text-2xl font-bold font-heading ${t.kept ? "text-emerald-300" : ""}`}>{t.value}</p>
+            <p className="text-[10px] text-muted-foreground uppercase tracking-wider mt-1">{t.label}</p>
+          </div>
+        ))}
+      </div>
+      {pending > 0 && <p className="text-xs text-amber-300/90 mt-2">{pendingNote(pending)}</p>}
+      <TopEarningEvents reloadKey={reloadKey} />
     </div>
   );
 }
@@ -309,6 +321,8 @@ function EventList() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [feeEvent, setFeeEvent] = useState(null);
+  // What each event on the page kept: platform fees minus Stripe's fees.
+  const earnings = useEventEarnings(events);
 
   async function load() {
     setLoading(true);
@@ -362,6 +376,13 @@ function EventList() {
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5"><EventFeeLine event={ev} /></p>
               </div>
+              {earnings[ev.id]?.length ? (
+                <div className="space-y-1">
+                  {earnings[ev.id].map((row) => <EarningsFigures key={row.currency} row={row} />)}
+                </div>
+              ) : ev.is_paid ? (
+                <p className="text-[11px] text-muted-foreground shrink-0">No sales yet</p>
+              ) : null}
               <Link to={`/event/${ev.id}`}>
                 <Button size="sm" variant="ghost" className="rounded-lg h-8">View</Button>
               </Link>

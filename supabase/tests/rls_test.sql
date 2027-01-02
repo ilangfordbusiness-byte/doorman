@@ -681,6 +681,59 @@ begin
   end if;
   perform pg_temp.ok('admin metrics report money per currency');
 
+  -- ---- platform fees per event (admin only; paid orders only) ----
+  execute 'reset role';
+  insert into public.ticket_tiers (event_id, name, price_minor, quantity)
+    values (v_event, 'Fee probe', 1000, 50) returning id into v_id;
+  insert into public.ticket_orders (event_id, tier_id, guest_email, quantity, unit_price_minor, paid_minor,
+                                    platform_fee_minor, status, currency)
+    values (v_event, v_id, 'feeprobe1@test.dev', 2, 1000, 2000, 170, 'paid', 'gbp'),
+           (v_event, v_id, 'feeprobe2@test.dev', 1, 1000, 1000, 85, 'refunded', 'gbp'),
+           (v_event, v_id, 'feeprobe3@test.dev', 1, 1000, 1000, 85, 'pending', 'gbp'),
+           (v_event, v_id, 'feeprobe4@test.dev', 1, 1000, 1000, 85, 'paid', 'gbp');
+  -- Stripe's fee is known for one paid order and not yet for the other.
+  insert into public.ticket_order_stripe_fees (order_id, fee_minor, balance_fee_minor, balance_currency)
+    select id, 50, 50, 'gbp' from public.ticket_orders where guest_email = 'feeprobe1@test.dev';
+  if has_table_privilege('authenticated', 'public.ticket_order_stripe_fees', 'select')
+     or has_table_privilege('anon', 'public.ticket_order_stripe_fees', 'select') then
+    raise exception 'FAIL: clients can read ticket_order_stripe_fees' using errcode = 'assert_failure';
+  end if;
+  perform pg_temp.impersonate(dave, 'dave@test.dev');
+  begin
+    perform public.admin_event_fees(array[v_event]);
+    raise exception 'FAIL: non-admin ran admin_event_fees' using errcode = 'assert_failure';
+  exception when insufficient_privilege then null;
+  end;
+  execute 'reset role';
+  perform pg_temp.impersonate(alice, 'alice@test.dev');
+  if (select (r ->> 'fees_minor')::bigint from jsonb_array_elements(public.admin_event_fees(array[v_event])) r
+       where r ->> 'currency' = 'gbp')
+     is distinct from
+     (select sum(platform_fee_minor) from public.ticket_orders
+       where event_id = v_event and status = 'paid' and lower(currency) = 'gbp') then
+    raise exception 'FAIL: admin_event_fees does not match the paid orders of the event' using errcode = 'assert_failure';
+  end if;
+  -- What we keep = platform fees - Stripe fees; the order without a Stripe
+  -- figure yet is counted as pending, not as free.
+  if (select (r ->> 'kept_minor')::bigint = (r ->> 'fees_minor')::bigint - (r ->> 'stripe_fee_minor')::bigint
+             and (r ->> 'stripe_fee_minor')::bigint >= 50 and (r ->> 'stripe_pending')::int >= 1
+        from jsonb_array_elements(public.admin_event_fees(array[v_event])) r where r ->> 'currency' = 'gbp')
+     is not true then
+    raise exception 'FAIL: admin_event_fees kept / Stripe figures are wrong' using errcode = 'assert_failure';
+  end if;
+  -- Every event's fees add up to the Dashboard's platform fees tile.
+  if (select coalesce(sum((r ->> 'fees_minor')::bigint), 0)
+        from jsonb_array_elements(public.admin_event_fees(null, 500)) r where r ->> 'currency' = 'gbp')
+     is distinct from
+     (select (c ->> 'fees_minor')::bigint
+        from jsonb_array_elements(public.admin_dashboard_metrics() -> 'by_currency') c where c ->> 'currency' = 'gbp') then
+    raise exception 'FAIL: per-event fees do not add up to the dashboard total' using errcode = 'assert_failure';
+  end if;
+  perform pg_temp.ok('admin_event_fees: admins only, paid orders only, net of Stripe, adds up to the dashboard');
+  execute 'reset role';
+  delete from public.ticket_orders where guest_email::text like 'feeprobe%@test.dev';
+  delete from public.ticket_tiers where id = v_id;
+
   -- ---- ticket reservations (service-role RPCs, run as postgres) ----
   execute 'reset role';
   insert into public.ticket_tiers (event_id, name, price_minor, quantity)

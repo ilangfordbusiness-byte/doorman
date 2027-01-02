@@ -1646,6 +1646,21 @@ const admin = {
     const { data } = await rpc("admin_dashboard_metrics");
     return data;
   },
+  // What we keep per event from paid orders (admin_event_fees, admins only):
+  // platform fees minus Stripe's fees. eventIds: those events; none: the
+  // events that kept the most. One row per event and currency: { event_id,
+  // title, date, status, currency, paid_orders, tickets, gmv_minor,
+  // fees_minor, stripe_fee_minor, kept_minor, stripe_pending }.
+  async eventFees({ eventIds = null, limit = 10 } = {}) {
+    const { data } = await rpc("admin_event_fees", { p_event_ids: eventIds, p_limit: limit });
+    return data ?? [];
+  },
+  // Fetch Stripe's fee for paid orders that do not have it yet, a batch per
+  // call (adminEvents). Returns { updated, unknown, remaining }.
+  async syncStripeFees() {
+    const { data } = await invokeEdge("adminEvents", { action: "sync_stripe_fees" });
+    return data;
+  },
   async listUsers({ search } = {}) {
     let q = supabase
       .from("profiles")

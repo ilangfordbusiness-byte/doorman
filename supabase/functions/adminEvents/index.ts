@@ -1,7 +1,8 @@
 // Admin-only event & content oversight: unpublish / cancel / delete any event,
-// remove an event chat message, and set the platform fee (the default for
-// every event, or one event's own fee). Gated by requireAdmin(); every
-// mutation is written to admin_audit_log.
+// remove an event chat message, set the platform fee (the default for every
+// event, or one event's own fee), and fetch Stripe's fee on paid orders so the
+// admin page can show what we keep. Gated by requireAdmin(); every mutation of
+// an event, message or fee is written to admin_audit_log.
 //
 // This function is the ONLY writer of the fee columns: clients have no grant
 // on them (see the per_event_fees migration), so a host cannot set a fee.
@@ -12,6 +13,41 @@ import {
 import { minTierPriceMinor } from '../_shared/tickets.ts';
 
 const FEE_CURRENCIES = ['gbp', 'eur', 'usd', 'aed'];
+const STRIPE_VERSION = '2025-10-29.clover';
+// Orders looked up per call, and at the same time. The admin page calls again
+// while `remaining` is above 0.
+const STRIPE_SYNC_BATCH = 40;
+const STRIPE_SYNC_PARALLEL = 5;
+
+// Stripe's fee on one order's charge, in the order's currency, from the
+// charge's balance transaction. Destination charges put this fee on the
+// platform balance. null = not known yet (no charge, or a bank debit whose
+// balance transaction is still pending) or Stripe did not answer.
+async function stripeFeeForPaymentIntent(
+  key: string, paymentIntentId: string, orderCurrency: string,
+): Promise<{ fee_minor: number; balance_fee_minor: number; balance_currency: string } | null> {
+  const url = `https://api.stripe.com/v1/payment_intents/${encodeURIComponent(paymentIntentId)}`
+    + '?expand[]=latest_charge.balance_transaction';
+  const res = await fetch(url, {
+    headers: { Authorization: `Bearer ${key}`, 'Stripe-Version': STRIPE_VERSION },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!res.ok) return null;
+  const pi = await res.json();
+  const bt = pi?.latest_charge?.balance_transaction;
+  if (!bt || typeof bt !== 'object' || !Number.isInteger(bt.fee)) return null;
+  const balanceCurrency = String(bt.currency || '').toLowerCase();
+  let fee = bt.fee as number;
+  // Settled in another currency (e.g. a EUR sale on the GBP balance): Stripe's
+  // exchange_rate turns charge-currency amounts into balance amounts, so the
+  // fee in the charge currency is fee / exchange_rate.
+  if (balanceCurrency !== orderCurrency.toLowerCase()) {
+    const rate = Number(bt.exchange_rate);
+    if (!(rate > 0)) return null;
+    fee = Math.round(bt.fee / rate);
+  }
+  return { fee_minor: fee, balance_fee_minor: bt.fee, balance_currency: balanceCurrency };
+}
 
 // A percent typed by the admin: a number from 0 to 20 with at most 2 decimals
 // (2.4 means 2.4%). Returns the number, or an error message.
@@ -93,6 +129,49 @@ Deno.serve(async (req) => {
         // deno-lint-ignore no-explicit-any
         tickets_sold: (ticket_tiers ?? []).reduce((n: number, t: any) => n + Number(t.sold || 0), 0),
       })) });
+    }
+
+    // Fetch Stripe's fee for paid orders that do not have it yet (newest
+    // first, a batch per call). Stores into ticket_order_stripe_fees, which
+    // only the service role can read; nothing else changes, so no audit row.
+    if (action === 'sync_stripe_fees') {
+      const key = Deno.env.get('STRIPE_TEST_SECRET_KEY') || Deno.env.get('STRIPE_SECRET_KEY');
+      if (!key) return json({ error: 'Stripe is not configured' }, 500);
+      // Paid orders with a charge and no row in ticket_order_stripe_fees yet
+      // (an anti-join through the foreign key).
+      const { data: todo, count, error: todoErr } = await svc.from('ticket_orders')
+        .select('id, currency, stripe_payment_intent_id, ticket_order_stripe_fees!left(order_id)', { count: 'exact' })
+        .eq('status', 'paid').gt('paid_minor', 0)
+        .not('stripe_payment_intent_id', 'is', null).neq('stripe_payment_intent_id', '')
+        .is('ticket_order_stripe_fees', null)
+        .order('created_at', { ascending: false }).limit(STRIPE_SYNC_BATCH);
+      if (todoErr) return json({ error: todoErr.message }, 400);
+      const batch = todo ?? [];
+      let updated = 0;
+      let unknown = 0;
+      for (let i = 0; i < batch.length; i += STRIPE_SYNC_PARALLEL) {
+        const rows = await Promise.all(batch.slice(i, i + STRIPE_SYNC_PARALLEL).map(async (
+          o: { id: string; currency: string; stripe_payment_intent_id: string },
+        ) => {
+          try {
+            const fee = await stripeFeeForPaymentIntent(key, o.stripe_payment_intent_id, o.currency || 'gbp');
+            return fee ? { order_id: o.id, ...fee, fetched_at: new Date().toISOString() } : null;
+          } catch {
+            return null;
+          }
+        }));
+        const found = rows.filter((r): r is NonNullable<typeof r> => r !== null);
+        unknown += rows.length - found.length;
+        if (found.length) {
+          const { error } = await svc.from('ticket_order_stripe_fees').upsert(found, { onConflict: 'order_id' });
+          if (error) return json({ error: error.message }, 400);
+          updated += found.length;
+        }
+      }
+      // remaining: orders still without a Stripe figure. Those Stripe has no
+      // figure for yet (unknown) stay in it; the page stops when a call
+      // updates nothing.
+      return json({ ok: true, updated, unknown, remaining: Math.max(0, (count ?? 0) - updated) });
     }
 
     const { event_id } = body;
